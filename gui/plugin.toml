@@ -1,0 +1,7 @@
+id = "opencode-arcmux"
+name = "ArcMux"
+version = "0.1.0"
+contract = "1.22"
+description = "Баланс Arcmux, вход через Telegram и синхронизация моделей"
+entry = "init.js"
+capabilities = ["server-rpc"]
