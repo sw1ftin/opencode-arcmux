@@ -133,10 +133,11 @@
    - `arcmux-anthropic` — пакет `@opencode/ai/providers/anthropic`, API `messages`.
    У всех `baseURL` равен `https://api.arcmux.net/v1`.
 5. Модели распределяются по провайдерам:
-   - `claude-*` с поддержкой `messages` → `arcmux-anthropic`;
-   - остальные с поддержкой `chat_completions` → `arcmux-chat`;
-   - остальные с поддержкой `responses` → `arcmux`.
-   Если поле `apis` у модели отсутствует, используется запасная классификация по пресетам (`deepseek`/`glm`/`kimi`/`mimo`/`muse` → chat, `claude` → anthropic, `gpt` → responses). Модели с `disabled: true`, без допустимого API или отсутствующие в `/v1/models` пропускаются.
+   - модели группируются по семейству, даже если `apis` у модели содержит несколько API (Arcmux сейчас отдаёт `chat_completions`, `responses` и `messages` сразу):
+     - `claude-*`: `messages` → `arcmux-anthropic`, иначе `chat_completions` → `arcmux-chat`, иначе `responses` → `arcmux`;
+     - `deepseek*`, `glm*`, `kimi*`, `mimo*`, `muse*`: `chat_completions` → `arcmux-chat`, иначе `responses` → `arcmux`;
+     - остальные (`gpt-*` и т.п.): `responses` → `arcmux`, иначе `chat_completions` → `arcmux-chat`.
+   Если поле `apis` у модели отсутствует, используется запасная классификация по пресетам (`deepseek`/`glm`/`kimi`/`mimo`/`muse` → chat, `claude` → anthropic, остальные → responses). Модели с `disabled: true`, без допустимого API или отсутствующие в `/v1/models` пропускаются.
 6. Цены переносятся в USD за 1 млн токенов: `input`, `output`, `cache.read`, `cache.write`, при наличии — `cache.write_1h`. Если у модели есть `long_context` с порогом, `cost` формируется массивом `[базовая цена, { tier: { type: "context", size: <порог> }, ...цены тира }]`. Пустые/некорректные значения цены опускаются.
 7. Для «думающих» моделей задаются `settings` и `variants` с уровнями усилий (для `arcmux-chat` — `reasoningEffort`, для Anthropic — адаптивное мышление и `effort`). Если API вернул собственный список `efforts`, используется он; иначе — пресеты: специальные наборы уровней для `deepseek-v4.1-flash`, `glm-5.3-flash`, `kimi-k3.1-pro`, `mimo-v2.6-flash`, `muse-spark-1.3-contributor`, общий набор для остальных chat-моделей и расширенный набор для `claude-*`/`gpt-*`. Лимиты `context`, `input`, `output` берутся из ответа API с разумными значениями по умолчанию.
 8. Модели, которых больше нет в `/v1/models` или в `/account/models`, удаляются из трёх управляемых провайдеров. Поле верхнего уровня `model` не изменяется; если оно ссылается на удалённую модель, в результате синхронизации выводится предупреждение.

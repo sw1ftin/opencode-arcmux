@@ -50,6 +50,14 @@ test("classifyModel respects explicit apis and fallback presets", () => {
   assert.equal(classifyModel({ id: "mystery-model", apis: ["responses"] }), "arcmux");
   assert.equal(classifyModel({ id: "mystery-model", apis: ["messages"] }), null);
 
+  // Arcmux may expose several APIs for one model; the provider must follow the model family.
+  const allApis = ["chat_completions", "responses", "messages"];
+  assert.equal(classifyModel({ id: "gpt-6.3-astra", apis: allApis }), "arcmux");
+  assert.equal(classifyModel({ id: "mystery-model", apis: allApis }), "arcmux");
+  assert.equal(classifyModel({ id: "claude-opus-5-5-kiro", apis: allApis }), "arcmux-anthropic");
+  assert.equal(classifyModel({ id: "deepseek-v4.1-flash", apis: allApis }), "arcmux-chat");
+  assert.equal(classifyModel({ id: "glm-5.3", apis: allApis }), "arcmux-chat");
+
   assert.equal(classifyModel({ id: "claude-anything" }), "arcmux-anthropic");
   assert.equal(classifyModel({ id: "glm-5.3-flash" }), "arcmux-chat");
   assert.equal(classifyModel({ id: "kimi-k3.1-pro" }), "arcmux-chat");
@@ -178,6 +186,21 @@ test("buildManagedProviders builds v2 models for all three providers", () => {
     output: 10,
     cache: { read: 0.25 },
   });
+});
+
+test("multi-API models are grouped by family instead of the order of apis", () => {
+  const apis = ["chat_completions", "responses", "messages"];
+  const models = [
+    makeModel({ id: "gpt-6.3-astra", name: "GPT-6.3 Astra", apis }),
+    makeModel({ id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", apis }),
+    makeModel({ id: "claude-opus-5-5-kiro", name: "Claude Opus 5.5 · Kiro", apis }),
+  ];
+  const built = buildManagedProviders(models, models.map((model) => model.id), { authMode: "env" });
+
+  assert.deepEqual(Object.keys(built.providers.arcmux.models), ["gpt-6.3-astra"]);
+  assert.deepEqual(Object.keys(built.providers["arcmux-chat"].models), ["deepseek-v4.1-flash"]);
+  assert.deepEqual(Object.keys(built.providers["arcmux-anthropic"].models), ["claude-opus-5-5-kiro"]);
+  assert.equal(built.stats.totalModels, 3);
 });
 
 test("presets, API efforts, and provider-specific settings are applied correctly", () => {

@@ -154,9 +154,24 @@ export function classifyModel(model) {
   if (!isRecord(model)) return null;
   const id = typeof model.id === "string" ? model.id.trim().toLowerCase() : "";
   if (!id) return null;
-  if (id.startsWith("claude-") && supportsApi(model, "messages")) return PROVIDER_IDS.anthropic;
-  if (supportsApi(model, "chat_completions")) return PROVIDER_IDS.chat;
-  if (supportsApi(model, "responses")) return PROVIDER_IDS.responses;
+
+  const hasMessages = supportsApi(model, "messages");
+  const hasChat = supportsApi(model, "chat_completions");
+  const hasResponses = supportsApi(model, "responses");
+
+  if (id.startsWith("claude-")) {
+    if (hasMessages) return PROVIDER_IDS.anthropic;
+    if (hasChat) return PROVIDER_IDS.chat;
+    if (hasResponses) return PROVIDER_IDS.responses;
+    return null;
+  }
+  if (CHAT_PREFIXES.some((prefix) => id.startsWith(prefix))) {
+    if (hasChat) return PROVIDER_IDS.chat;
+    if (hasResponses) return PROVIDER_IDS.responses;
+    return null;
+  }
+  if (hasResponses) return PROVIDER_IDS.responses;
+  if (hasChat) return PROVIDER_IDS.chat;
   return null;
 }
 
