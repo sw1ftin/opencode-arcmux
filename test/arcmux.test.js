@@ -277,35 +277,56 @@ test("HTTP, parse, timeout and network failures map to sanitized error kinds", a
   });
 });
 
-test("listAccountModels and listModels accept flexible response wrappers", async () => {
-  const listPayloads = [
-    [{ id: "a" }],
-    { items: [{ id: "a" }] },
-    { data: [{ id: "a" }] },
-    { models: [{ id: "a" }] },
+test("listDiscoveryModels fetches OpenRouter-style lists with bearer auth", async () => {
+  const payloads = [
+    { object: "list", data: [{ id: "gpt-6.2-astra" }, { id: "claude-sonnet" }] },
+    { data: [{ id: "x" }] },
+    [{ id: "raw-model" }],
+    [],
   ];
-  for (const payload of listPayloads) {
+  for (const payload of payloads) {
     const { fetch, calls } = createFetch(() => jsonResponse({ body: payload }));
     const client = createArcmuxClient({ fetch, cookies: { session: "s" } });
-    const list = await client.listAccountModels();
-    assert.deepEqual(list, [{ id: "a" }]);
-    assert.equal(calls[0].url, "https://api.arcmux.net/account/models");
-    assert.equal(calls[0].headers.Cookie, "session=s");
+    const expected = Array.isArray(payload) ? payload : payload.data;
+    const list = await client.listDiscoveryModels("/v1/models/chat", "sk-secret-key");
+    assert.deepEqual(list, expected);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://api.arcmux.net/v1/models/chat");
+    assert.equal(calls[0].method, "GET");
+    assert.equal(calls[0].headers.Authorization, "Bearer sk-secret-key");
+    assert.equal(calls[0].headers.Accept, "application/json");
+    assert.equal(calls[0].headers.Cookie, undefined);
   }
+});
 
-  const { fetch, calls } = createFetch(() =>
-    jsonResponse({ body: { object: "list", data: [{ id: "gpt-6.2-astra" }, { id: "claude-sonnet" }] } }),
-  );
+test("listDiscoveryModels validates paths, keys and response shape", async () => {
+  const { fetch, calls } = createFetch(() => jsonResponse({ body: { data: [] } }));
   const client = createArcmuxClient({ fetch });
-  const list = await client.listModels("sk-secret-key");
-  assert.deepEqual(list, [{ id: "gpt-6.2-astra" }, { id: "claude-sonnet" }]);
-  assert.equal(calls[0].url, "https://api.arcmux.net/v1/models");
-  assert.equal(calls[0].headers.Authorization, "Bearer sk-secret-key");
-  assert.equal(calls[0].headers.Cookie, undefined);
+  for (const key of ["", "   ", null, undefined]) {
+    await assert.rejects(client.listDiscoveryModels("/v1/models/responses", key), (error) => {
+      assert.equal(error.kind, "auth");
+      return true;
+    });
+  }
+  for (const path of ["", "v1/models", "//evil.example/models", null]) {
+    await assert.rejects(client.listDiscoveryModels(path, "k"), (error) => {
+      assert.equal(error.kind, "parse");
+      return true;
+    });
+  }
+  assert.equal(calls.length, 0);
 
-  // Raw top-level array is also supported.
-  const { fetch: rawArray } = createFetch(() => jsonResponse({ body: [{ id: "x" }] }));
-  assert.deepEqual(await createArcmuxClient({ fetch: rawArray }).listModels("k"), [{ id: "x" }]);
+  const { fetch: invalid } = createFetch(() => jsonResponse({ body: { models: [] } }));
+  await assert.rejects(createArcmuxClient({ fetch: invalid }).listDiscoveryModels("/v1/models", "k"), (error) => {
+    assert.equal(error.kind, "parse");
+    return true;
+  });
+
+  const { fetch: denied } = createFetch(() => jsonResponse({ status: 401, body: { error: "invalid api key" } }));
+  await assert.rejects(createArcmuxClient({ fetch: denied }).listDiscoveryModels("/v1/models", "k"), (error) => {
+    assert.equal(error.kind, "auth");
+    return true;
+  });
 });
 
 test("createApiKey creates the key and sanitizes failures", async () => {

@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { ArcmuxError, createArcmuxClient, isArcmuxAuthError } from "./arcmux.js";
 import {
-  configUsesEnvApiKey,
+  detectEnvApiKeyTemplate,
   parseConfigText,
   readConfigFile,
   resolveConfigPath,
@@ -16,7 +16,12 @@ import {
   MAX_INTERVAL_SEC,
   MIN_INTERVAL_SEC,
 } from "./format.js";
-import { buildManagedProviders, MANAGED_PROVIDER_IDS } from "./generator.js";
+import {
+  buildManagedProviders,
+  ENV_KEY_ALIASES,
+  MANAGED_PROVIDER_IDS,
+  PROVIDER_SPECS,
+} from "./generator.js";
 
 export const EXPIRED_MESSAGE = "Сессия истекла — выполните /arcmux login";
 export const LOGIN_EXPIRED_MESSAGE = "Время на вход истекло. Начните заново: /arcmux login";
@@ -31,6 +36,10 @@ const LOGIN_STATUS_MESSAGES = {
 
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
 function cookieSignature(cookies) {
@@ -357,6 +366,15 @@ export class ServerState {
     this.loggedIn = this.sessionEstablished && Object.keys(this.client.getCookies()).length > 0;
   }
 
+  async _discoverModels(apiKey) {
+    const discovered = {};
+    for (const providerId of MANAGED_PROVIDER_IDS) {
+      const path = PROVIDER_SPECS[providerId].discoveryPath;
+      discovered[providerId] = await this.client.listDiscoveryModels(path, apiKey);
+    }
+    return discovered;
+  }
+
   async _syncModelsInternal() {
     let configPath;
     try {
@@ -387,68 +405,96 @@ export class ServerState {
       );
     }
 
-    if (!this.sessionEstablished || Object.keys(this.client.getCookies()).length === 0) {
-      return syncFailure("Войдите через /arcmux login, чтобы синхронизировать модели.");
-    }
+    const existingProviders = isRecord(config) && isRecord(config.providers) ? config.providers : {};
+    const warnings = [];
+    const detected = detectEnvApiKeyTemplate(config);
+    let authMode = "literal";
+    let envTemplate = null;
+    let envName = null;
+    let envTemplateMissing = false;
 
-    let accountModels;
-    try {
-      accountModels = await this.client.listAccountModels();
-      await this._persistSessionIfChanged();
-    } catch (err) {
-      await this._persistSessionIfChanged();
-      if (isArcmuxAuthError(err)) {
-        this._markSessionExpired();
-        return syncFailure(EXPIRED_MESSAGE);
+    if (detected) {
+      authMode = "env";
+      envTemplate = detected.template;
+      envName = detected.name;
+      if (!nonEmptyString(this.env[envName]) && ENV_KEY_ALIASES.includes(envName)) {
+        const altName = ENV_KEY_ALIASES.find(
+          (name) => name !== envName && nonEmptyString(this.env[name]),
+        );
+        if (altName) {
+          warnings.push(
+            `Шаблон API-ключа переключён с {env:${envName}} на {env:${altName}}: переменная ${envName} не задана в окружении OpenCode.`,
+          );
+          envTemplate = `{env:${altName}}`;
+          envName = altName;
+        }
       }
-      return syncFailure(
-        `Не удалось загрузить модели Arcmux: ${this._describeError(err, "ошибка запроса.")}`,
-      );
+      if (!nonEmptyString(this.env[envName])) envTemplateMissing = true;
+    } else {
+      const hasLiteralProvider = MANAGED_PROVIDER_IDS.some((providerId) => {
+        const provider = existingProviders[providerId];
+        return (
+          isRecord(provider) &&
+          isRecord(provider.settings) &&
+          typeof provider.settings.apiKey === "string" &&
+          provider.settings.apiKey.trim() !== ""
+        );
+      });
+      if (!hasLiteralProvider) {
+        const envNameCandidate = ENV_KEY_ALIASES.find((name) => nonEmptyString(this.env[name]));
+        if (envNameCandidate) {
+          authMode = "env";
+          envName = envNameCandidate;
+          envTemplate = `{env:${envName}}`;
+        }
+      }
     }
-    if (!Array.isArray(accountModels) || accountModels.length === 0) {
-      return syncFailure(
-        "Arcmux не вернул ни одной модели. Синхронизация отменена, конфигурация не изменена.",
-      );
-    }
-
-    const useEnvTemplate = configUsesEnvApiKey(config);
-    const savedKey =
-      typeof this.apiKey === "string" && this.apiKey.trim() ? this.apiKey.trim() : null;
-    const envKey =
-      typeof this.env.ARCMUX_API_KEY === "string" && this.env.ARCMUX_API_KEY.trim()
-        ? this.env.ARCMUX_API_KEY.trim()
-        : null;
 
     const candidates = [];
     const seenKeys = new Set();
-    const addCandidate = (key, source) => {
-      if (key && !seenKeys.has(key)) {
-        seenKeys.add(key);
-        candidates.push({ key, source });
+    const addCandidate = (key) => {
+      const normalized = nonEmptyString(key);
+      if (normalized && !seenKeys.has(normalized)) {
+        seenKeys.add(normalized);
+        candidates.push(normalized);
       }
     };
-    if (savedKey) addCandidate(savedKey, "saved");
-    if (useEnvTemplate && envKey) addCandidate(envKey, "env");
+    addCandidate(this.apiKey);
+    if (authMode === "env") {
+      if (nonEmptyString(this.env[envName])) addCandidate(this.env[envName]);
+      for (const name of ENV_KEY_ALIASES) {
+        if (name !== envName) addCandidate(this.env[name]);
+      }
+    }
 
-    let allowedModels = null;
+    const loginHint =
+      authMode === "env"
+        ? candidates.length > 0
+          ? `API-ключ Arcmux не подошёл: проверьте переменную ${envName} в окружении OpenCode или войдите через /arcmux login.`
+          : `API-ключ Arcmux не найден: задайте переменную ${envName} в окружении OpenCode или войдите через /arcmux login.`
+        : "Войдите через /arcmux login, чтобы синхронизировать модели.";
+
+    let discovered = null;
     let usedKey = null;
     for (const candidate of candidates) {
       try {
-        allowedModels = await this.client.listModels(candidate.key);
-        usedKey = candidate.key;
+        discovered = await this._discoverModels(candidate);
+        usedKey = candidate;
         break;
       } catch (err) {
         if (isArcmuxAuthError(err)) continue;
         return syncFailure(
-          `Не удалось получить список моделей API Arcmux: ${this._describeError(err, "ошибка запроса.")}`,
+          `Не удалось получить список моделей discovery Arcmux: ${this._describeError(err, "ошибка запроса.")}`,
+          { warnings },
         );
       }
     }
 
     let keyCreated = false;
-    const warnings = [];
-
-    if (allowedModels === null) {
+    if (discovered === null) {
+      if (!this.sessionEstablished || Object.keys(this.client.getCookies()).length === 0) {
+        return syncFailure(loginHint, { warnings });
+      }
       let created;
       try {
         created = await this.client.createApiKey("opencode");
@@ -457,10 +503,11 @@ export class ServerState {
         await this._persistSessionIfChanged();
         if (isArcmuxAuthError(err)) {
           this._markSessionExpired();
-          return syncFailure(`Не удалось создать API-ключ Arcmux: ${EXPIRED_MESSAGE}`);
+          return syncFailure(EXPIRED_MESSAGE, { warnings });
         }
         return syncFailure(
           `Не удалось создать API-ключ Arcmux: ${this._describeError(err, "ошибка запроса.")}`,
+          { warnings },
         );
       }
       keyCreated = true;
@@ -472,13 +519,13 @@ export class ServerState {
         source: "created",
       });
       if (!stored) warnings.push("Не удалось сохранить API-ключ в хранилище плагина.");
-      if (useEnvTemplate) {
+      if (authMode === "env") {
         warnings.push(
-          "Создан новый API-ключ Arcmux, но конфигурация использует {env:ARCMUX_API_KEY}: убедитесь, что переменная ARCMUX_API_KEY задана в окружении OpenCode.",
+          `Создан новый API-ключ Arcmux, но конфигурация использует ${envTemplate}: убедитесь, что переменная ${envName} задана в окружении OpenCode.`,
         );
       }
       try {
-        allowedModels = await this.client.listModels(usedKey);
+        discovered = await this._discoverModels(usedKey);
       } catch (err) {
         if (isArcmuxAuthError(err)) this._markSessionExpired();
         return syncFailure(
@@ -488,18 +535,25 @@ export class ServerState {
       }
     }
 
-    const authMode = useEnvTemplate ? "env" : "literal";
+    if (envTemplateMissing) {
+      warnings.push(
+        `Конфигурация использует ${envTemplate}, но переменная ${envName} не задана в окружении OpenCode.`,
+      );
+    }
+
     let built;
     try {
-      built = buildManagedProviders(accountModels, allowedModels, {
+      built = buildManagedProviders({
         authMode,
+        envTemplate,
         apiKey: authMode === "literal" ? usedKey : undefined,
-        existing: isRecord(config) && isRecord(config.providers) ? config.providers : {},
+        existing: existingProviders,
         configModel: isRecord(config) && typeof config.model === "string" ? config.model : undefined,
+        discovered,
       });
     } catch (err) {
       return syncFailure(
-        `Не удалось сформировать конфигурацию моделей: ${this._describeError(err, "ошибка генерации.")}`,
+        `Не удалось сформировать конфигурацию native discovery: ${this._describeError(err, "ошибка генерации.")}`,
         { keyCreated, warnings },
       );
     }
@@ -508,7 +562,7 @@ export class ServerState {
 
     if (stats.totalModels === 0) {
       return syncFailure(
-        "В Arcmux не найдено ни одной доступной модели для синхронизации. Синхронизация отменена, конфигурация не изменена.",
+        "Arcmux не вернул ни одной модели для native discovery. Синхронизация отменена, конфигурация не изменена.",
         { keyCreated, skipped: stats.skipped, warnings },
       );
     }
@@ -536,12 +590,13 @@ export class ServerState {
 
     const providers = MANAGED_PROVIDER_IDS.map((id) => ({
       id,
-      modelCount: Object.keys(built.providers[id].models).length,
+      modelCount: built.modelCounts[id] ?? 0,
     }));
     const message =
-      `Модели синхронизированы: всего ${stats.totalModels}, добавлено ${stats.added}, ` +
-      `обновлено ${stats.updated}, удалено ${stats.removed}` +
-      `${stats.skipped ? `, пропущено ${stats.skipped}` : ""}.`;
+      `Native discovery настроена: в каталоге Arcmux моделей: ${stats.totalModels} ` +
+      `(добавлено ${stats.added}, обновлено ${stats.updated}, удалено ${stats.removed}` +
+      `${stats.skipped ? `, пропущено ${stats.skipped}` : ""}). ` +
+      "OpenCode загрузит модели автоматически.";
 
     return {
       ok: true,

@@ -523,7 +523,7 @@ async function syncModels() {
     try {
       confirmed = await dialogSvc.ConfirmAsync({
         title: "Синхронизировать модели Arcmux?",
-        body: "Плагин обновит провайдеры ArcMux в opencode.json(c) по каталогу с сайта. Модели ArcMux будут добавлены или обновлены, лишние удалены. Другие провайдеры и настройки не изменяются.",
+        body: "Плагин пропишет native discovery для провайдеров ArcMux (arcmux, arcmux-chat, arcmux-anthropic) в opencode.json(c): baseURL, ключ и discovery-пути /v1/models/*. OpenCode сам загрузит модели, лимиты, цены и варианты усилий из каталога Arcmux. Другие провайдеры и настройки не изменяются.",
         confirmLabel: "Синхронизировать",
         cancelLabel: "Отмена",
       });
@@ -547,7 +547,7 @@ async function syncModels() {
     const removed = result && Number.isFinite(result.removed) ? result.removed : 0;
     const warnings = result && Array.isArray(result.warnings) ? result.warnings : [];
     const details = [
-      "Моделей: " + total,
+      "моделей в каталоге: " + total,
       "добавлено: " + added,
       "обновлено: " + updated,
       "удалено: " + removed,
@@ -555,7 +555,7 @@ async function syncModels() {
     const description = warnings.length
       ? details + ". Предупреждения: " + warnings.slice(0, 3).join("; ") + (warnings.length > 3 ? "…" : "")
       : details + ". Конфиг: " + (result && result.configPath ? result.configPath : "opencode.json(c)");
-    toastSuccess("Модели Arcmux синхронизированы", description);
+    toastSuccess("Native discovery ArcMux настроена", description);
   } catch (err) {
     toastError("Не удалось синхронизировать модели", errText(err));
   } finally {
@@ -815,10 +815,10 @@ function renderSettings(view) {
       {
         id: "arcmux-models",
         title: "Модели Arcmux",
-        description: "Ручная синхронизация: обновляет провайдеры и модели ArcMux в opencode.json(c) по каталогу с сайта. Модели не обновляются автоматически.",
+        description: "Ручная настройка native discovery для провайдеров ArcMux в opencode.json(c) по каталогу с сайта. OpenCode сам загружает модели и цены; автоматической синхронизации нет.",
       },
       currentNode(view, () => void syncModels(), {
-        text: state.syncing ? "Синхронизация…" : "Синхронизировать модели",
+        text: state.syncing ? "Синхронизация…" : "Настроить discovery",
         icon: "download",
         variant: "outline",
         size: "small",
@@ -858,7 +858,7 @@ function renderSettings(view) {
         ui.icon(info.icon, settingsIcon),
         ui.text("ArcMux", { size: 20, weight: "semibold", color: "text-strong" }),
       ]),
-      ui.text("Баланс, вход через Telegram и синхронизация моделей Arcmux для OpenCode.", { size: 13, color: "text-weak", wrap: true }),
+      ui.text("Баланс, вход через Telegram и native discovery моделей Arcmux для OpenCode.", { size: 13, color: "text-weak", wrap: true }),
     ]);
 
     return ui.col({ w: "full", px: 24, py: 16, gap: 16, align: "center", key: "arcmux-settings-page" }, [
@@ -935,9 +935,9 @@ module.exports = plugin.defineWindow((ctx) => {
       });
       rows.push({
         id: "arcmux-sync",
-        label: state.syncing ? "Синхронизация моделей…" : "Синхронизировать модели",
+        label: state.syncing ? "Настройка discovery…" : "Настроить native discovery",
         icon: "download",
-        detail: "Ручное обновление opencode.json(c)",
+        detail: "Ручное обновление провайдеров ArcMux в opencode.json(c)",
         run: () => void syncModels(),
       });
       rows.push({
@@ -1024,7 +1024,7 @@ module.exports = plugin.defineWindow((ctx) => {
   contributions.push(ctx.AddCommand({
     id: "arcmux.sync",
     title: "ArcMux: синхронизировать модели",
-    description: "Вручную обновить модели и провайдеры ArcMux в opencode.json(c) по сайту",
+    description: "Вручную настроить native discovery провайдеров ArcMux в opencode.json(c) по каталогу сайта",
     keywords: "arcmux models модели sync синхронизация",
     run: () => syncModels(),
   }));
@@ -1040,14 +1040,14 @@ module.exports = plugin.defineWindow((ctx) => {
   contributions.push(ctx.AddSettingsPage({
     id: "arcmux",
     title: "ArcMux",
-    description: "Баланс Arcmux, вход через Telegram и синхронизация моделей",
+    description: "Баланс Arcmux, вход через Telegram и native discovery моделей",
     icon: "window-analytics",
     entries: [
       { id: "arcmux-balance", title: "Баланс Arcmux", description: "Текущий баланс и обновление", keywords: "arcmux balance баланс квота quota" },
       { id: "arcmux-account", title: "Аккаунт Arcmux", description: "Вход и выход через Telegram", keywords: "arcmux login вход telegram аккаунт" },
       { id: "arcmux-interval", title: "Интервал обновления баланса", description: "Частота автоматического обновления", keywords: "arcmux interval интервал refresh обновление" },
       { id: "arcmux-home-visibility", title: "Показывать баланс в интерфейсе", description: "Строка баланса в Desktop и TUI", keywords: "arcmux home visible баланс строка" },
-      { id: "arcmux-models", title: "Модели Arcmux", description: "Синхронизация моделей и провайдеров", keywords: "arcmux models модели sync синхронизация" },
+      { id: "arcmux-models", title: "Модели Arcmux", description: "Native discovery провайдеров ArcMux", keywords: "arcmux models модели sync синхронизация discovery" },
       { id: "arcmux-discord", title: "Discord Rich Presence", description: "Активность OpenCode в Discord", keywords: "arcmux discord presence" },
     ],
     render: (view, props) => {

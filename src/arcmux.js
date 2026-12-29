@@ -142,16 +142,6 @@ export function isTelegramBotUrl(value) {
   }
 }
 
-function extractList(data, keys = ["items", "data", "models"]) {
-  if (Array.isArray(data)) return data;
-  if (isRecord(data)) {
-    for (const key of keys) {
-      if (Array.isArray(data[key])) return data[key];
-    }
-  }
-  return null;
-}
-
 function normalizeLoginStatus(raw) {
   if (typeof raw !== "string") return null;
   const status = raw.trim().toLowerCase();
@@ -302,20 +292,17 @@ export function createArcmuxClient(options = {}) {
     return { available, currency };
   }
 
-  async function listAccountModels() {
-    const { data } = await request("GET", "/account/models", { account: true });
-    const list = extractList(data);
-    if (!list) throw new ArcmuxError("parse", "Arcmux вернул некорректный список моделей.");
-    return list.filter((item) => isRecord(item));
-  }
-
-  async function listModels(apiKey) {
+  async function listDiscoveryModels(path, apiKey) {
     if (typeof apiKey !== "string" || !apiKey.trim()) {
       throw new ArcmuxError("auth", "Не задан API-ключ Arcmux.", 401);
     }
-    const { data } = await request("GET", "/v1/models", { apiKey: apiKey.trim() });
-    const list = extractList(data);
-    if (!list) throw new ArcmuxError("parse", "Arcmux вернул некорректный список моделей API.");
+    const requestPath = typeof path === "string" ? path.trim() : "";
+    if (!requestPath.startsWith("/") || requestPath.startsWith("//")) {
+      throw new ArcmuxError("parse", "Некорректный путь списка моделей discovery.");
+    }
+    const { data } = await request("GET", requestPath, { apiKey: apiKey.trim() });
+    const list = Array.isArray(data) ? data : isRecord(data) && Array.isArray(data.data) ? data.data : null;
+    if (!list) throw new ArcmuxError("parse", "Arcmux вернул некорректный список моделей discovery.");
     return list;
   }
 
@@ -349,8 +336,7 @@ export function createArcmuxClient(options = {}) {
     loginStart,
     loginPoll,
     getBalance,
-    listAccountModels,
-    listModels,
+    listDiscoveryModels,
     createApiKey,
   };
 }

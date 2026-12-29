@@ -11,6 +11,7 @@ import {
   LOGIN_STALE_MESSAGE,
   ServerState,
 } from "../src/service.js";
+import { MANAGED_PROVIDER_IDS } from "../src/generator.js";
 
 const quietLogger = { warn() {} };
 
@@ -107,46 +108,27 @@ const VALID_CONFIG = `{
 }
 `;
 
-const ACCOUNT_MODELS = [
-  {
-    id: "chat-a",
-    name: "Chat A",
-    context_window: 128000,
-    max_output_tokens: 131072,
-    apis: ["chat_completions"],
-    input: 0.5,
-    output: 1.5,
-  },
-  {
-    id: "claude-a",
-    name: "Claude A",
-    context_window: 200000,
-    apis: ["messages"],
-    input: 3,
-    output: 15,
-  },
-  {
-    id: "resp-a",
-    name: "Responses A",
-    context_window: 128000,
-    max_output_tokens: 128000,
-    apis: ["responses"],
-    input: 1,
-    output: 2,
-  },
-  {
-    id: "disabled-model",
-    name: "Disabled",
-    disabled: true,
-    apis: ["responses"],
-    input: 1,
-    output: 2,
-  },
-];
-
-const ALLOWED_MODELS = {
-  data: [{ id: "chat-a" }, { id: "claude-a" }, { id: "resp-a" }, { id: "disabled-model" }],
+const DISCOVERY_BY_PATH = {
+  "/v1/models/responses": ["resp-a", "resp-b"],
+  "/v1/models/chat": ["chat-a"],
+  "/v1/models/anthropic": ["claude-a"],
 };
+
+function discoveryResponse(path) {
+  return jsonResponse({ data: (DISCOVERY_BY_PATH[path] ?? []).map((id) => ({ id })) });
+}
+
+function assertDiscoveryProvider(provider, expected) {
+  assert.deepEqual(provider, {
+    name: expected.name,
+    package: expected.package,
+    settings: {
+      baseURL: "https://api.arcmux.net/v1",
+      apiKey: expected.apiKey,
+    },
+    discovery: { format: "openrouter", path: expected.discoveryPath },
+  });
+}
 
 function makeConfigDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "arcmux-service-test-"));
@@ -571,12 +553,12 @@ test("refresh throttles, forces refresh, keeps stale balance on errors, and mark
   assert.equal(snapshot.authRequired, false);
 });
 
-test("syncModels without a session fails clearly and leaves the config untouched", async () => {
-  const dir = makeConfigDir(test);
+test("syncModels without a session fails clearly and leaves the config untouched when no key is available", async (t) => {
+  const dir = makeConfigDir(t);
   const configPath = join(dir, "opencode.jsonc");
   writeFileSync(configPath, VALID_CONFIG, { mode: 0o600 });
   const fetch = makeFetch(() => {
-    throw new Error("no network expected without a session");
+    throw new Error("no network expected without a session or key");
   });
   const state = createState({ fetch, configPath });
   await state.init();
@@ -589,81 +571,109 @@ test("syncModels without a session fails clearly and leaves the config untouched
   assert.equal(fetch.calls.length, 0);
 });
 
-test("syncModels end-to-end creates an API key, writes literal auth, preserves comments and unrelated providers", async (t) => {
+test("syncModels rejects a configured env key without a session when discovery returns 401", async (t) => {
   const dir = makeConfigDir(t);
   const configPath = join(dir, "opencode.jsonc");
   writeFileSync(configPath, VALID_CONFIG, { mode: 0o600 });
-  const storage = createStorage({
-    session: { cookies: { sid: "session-cookie" }, savedAt: 1 },
-  });
-
   const fetch = makeFetch((call) => {
-    if (call.path === "/account/balance") return jsonResponse({ available: "5.00" });
-    if (call.path === "/account/models") {
-      assert.match(header(call, "cookie") ?? "", /sid=session-cookie/);
-      return jsonResponse(ACCOUNT_MODELS);
-    }
-    if (call.path === "/account/keys" && call.method === "POST") {
-      assert.match(header(call, "cookie") ?? "", /sid=session-cookie/);
-      assert.deepEqual(call.body, { name: "opencode" });
-      return jsonResponse({ key: "sk-created-key-123456", name: "opencode" });
-    }
-    if (call.path === "/v1/models" && call.method === "GET") {
-      assert.equal(header(call, "authorization"), "Bearer sk-created-key-123456");
-      return jsonResponse(ALLOWED_MODELS);
+    if (call.path === "/v1/models/responses") {
+      assert.equal(header(call, "authorization"), "Bearer sk-rejected-key");
+      return jsonResponse({ error: "invalid api key" }, { status: 401 });
     }
     return undefined;
   });
+  const state = createState({
+    fetch,
+    configPath,
+    env: { ARCMUX_KEY: "sk-rejected-key" },
+  });
+  await state.init();
 
-  const state = createState({ storage, fetch, configPath });
+  const result = await state.syncModels();
+  assert.equal(result.ok, false);
+  assert.match(result.message, /не подошёл/);
+  assert.match(result.message, /ARCMUX_KEY/);
+  assert.match(result.message, /\/arcmux login/);
+  assert.equal(fetch.calls.length, 1);
+  assert.equal(readFileSync(configPath, "utf8"), VALID_CONFIG);
+});
+
+test("syncModels uses ARCMUX_KEY for discovery without a session and writes native discovery providers", async (t) => {
+  const dir = makeConfigDir(t);
+  const configPath = join(dir, "opencode.jsonc");
+  writeFileSync(configPath, VALID_CONFIG, { mode: 0o600 });
+  const fetch = makeFetch((call) => {
+    if (DISCOVERY_BY_PATH[call.path]) {
+      assert.equal(call.method, "GET");
+      assert.equal(header(call, "authorization"), "Bearer sk-env-key-999");
+      assert.equal(header(call, "cookie"), undefined);
+      return discoveryResponse(call.path);
+    }
+    return undefined;
+  });
+  const state = createState({
+    fetch,
+    configPath,
+    env: { ARCMUX_KEY: "sk-env-key-999" },
+  });
   await state.init();
 
   const result = await state.syncModels();
   assert.equal(result.ok, true, result.message);
-  assert.equal(result.keyCreated, true);
+  assert.equal(result.keyCreated, false);
   assert.equal(result.configPath, configPath);
-  assert.equal(result.totalModels, 3);
-  assert.equal(result.added, 3);
+  assert.equal(result.totalModels, 4);
+  assert.equal(result.added, 4);
   assert.equal(result.updated, 0);
   assert.equal(result.removed, 1);
-  assert.equal(result.skipped, 1);
+  assert.equal(result.skipped, 0);
   assert.deepEqual(result.providers, [
-    { id: "arcmux", modelCount: 1 },
+    { id: "arcmux", modelCount: 2 },
     { id: "arcmux-chat", modelCount: 1 },
     { id: "arcmux-anthropic", modelCount: 1 },
   ]);
+  assert.equal(result.warnings.length, 1);
   assert.ok(result.warnings.some((w) => w.includes("old-chat-model")));
-  assert.match(result.message, /Модели синхронизированы: всего 3, добавлено 3, обновлено 0, удалено 1, пропущено 1\./);
+  assert.match(
+    result.message,
+    /Native discovery настроена: в каталоге Arcmux моделей: 4 \(добавлено 4, обновлено 0, удалено 1\)\. OpenCode загрузит модели автоматически\./,
+  );
+  assert.equal(fetch.calls.length, 3);
+  assert.deepEqual(
+    fetch.calls.map((call) => call.path).sort(),
+    ["/v1/models/anthropic", "/v1/models/chat", "/v1/models/responses"],
+  );
 
-  // Key goes to storage and is masked in status/result outputs.
-  assert.equal(storage.map.get("apiKey").key, "sk-created-key-123456");
-  assert.equal(storage.map.get("apiKey").source, "created");
-  const masked = state.status().keyMasked;
-  assert.ok(masked && masked.includes("…"));
-  assert.ok(!masked.includes("sk-created-key-123456"));
-  assert.ok(!JSON.stringify(result).includes("sk-created-key-123456"));
-  assert.ok(!JSON.stringify(state.status()).includes("sk-created-key-123456"));
-  assert.ok(!JSON.stringify(storage.map.get("session")).includes("sk-created-key-123456"));
-
-  // Config keeps comments, unrelated providers, and other top-level fields.
+  // No API key is created or stored when env auth works.
+  assert.equal(state.status().keyMasked, null);
   const text = readFileSync(configPath, "utf8");
   assert.match(text, /\/\/ keep this comment/);
   assert.match(text, /"Keep Model"/);
+  assert.ok(!text.includes("sk-env-key-999"));
   const parsed = parseJsonc(text);
   assert.equal(parsed.model, "arcmux-chat/old-chat-model");
   assert.deepEqual(parsed.providers.other, parseJsonc(VALID_CONFIG).providers.other);
-  assert.deepEqual(Object.keys(parsed.providers["arcmux-chat"].models), ["chat-a"]);
-  assert.deepEqual(Object.keys(parsed.providers.arcmux.models), ["resp-a"]);
-  assert.deepEqual(Object.keys(parsed.providers["arcmux-anthropic"].models), ["claude-a"]);
-  assert.equal(parsed.providers.arcmux.settings.apiKey, "sk-created-key-123456");
-  assert.equal(parsed.providers["arcmux-chat"].settings.apiKey, "sk-created-key-123456");
-  assert.equal(parsed.providers["arcmux-anthropic"].settings.apiKey, "sk-created-key-123456");
-  assert.equal(parsed.providers["arcmux-anthropic"].headers.Authorization, "Bearer sk-created-key-123456");
-  assert.equal(parsed.providers.arcmux.env, undefined);
-  assert.equal(parsed.providers.arcmux.settings.baseURL, "https://api.arcmux.net/v1");
+  assertDiscoveryProvider(parsed.providers.arcmux, {
+    name: "ARCMUX",
+    package: "@opencode/ai/providers/openai/responses",
+    apiKey: "{env:ARCMUX_KEY}",
+    discoveryPath: "/v1/models/responses",
+  });
+  assertDiscoveryProvider(parsed.providers["arcmux-chat"], {
+    name: "ARCMUX (Chat Completions)",
+    package: "@opencode/ai/providers/openai-compatible",
+    apiKey: "{env:ARCMUX_KEY}",
+    discoveryPath: "/v1/models/chat",
+  });
+  assertDiscoveryProvider(parsed.providers["arcmux-anthropic"], {
+    name: "ARCMUX (Anthropic)",
+    package: "@opencode/ai/providers/anthropic",
+    apiKey: "{env:ARCMUX_KEY}",
+    discoveryPath: "/v1/models/anthropic",
+  });
 });
 
-test("syncModels keeps env auth template when ARCMUX_API_KEY is set and does not create a key", async (t) => {
+test("syncModels keeps an existing ARCMUX_API_KEY template and does not create a key", async (t) => {
   const dir = makeConfigDir(t);
   const configPath = join(dir, "opencode.jsonc");
   const envConfig = `{
@@ -687,11 +697,10 @@ test("syncModels keeps env auth template when ARCMUX_API_KEY is set and does not
   });
   const fetch = makeFetch((call) => {
     if (call.path === "/account/balance") return jsonResponse({ available: "5.00" });
-    if (call.path === "/account/models") return jsonResponse(ACCOUNT_MODELS);
-    if (call.path === "/v1/models") {
-      assert.equal(header(call, "authorization"), "Bearer sk-env-key-999");
+    if (DISCOVERY_BY_PATH[call.path]) {
+      assert.equal(header(call, "authorization"), "Bearer sk-env-legacy");
       assert.equal(header(call, "cookie"), undefined);
-      return jsonResponse(ALLOWED_MODELS);
+      return discoveryResponse(call.path);
     }
     if (call.path === "/account/keys") throw new Error("should not create a key");
     return undefined;
@@ -700,31 +709,293 @@ test("syncModels keeps env auth template when ARCMUX_API_KEY is set and does not
     storage,
     fetch,
     configPath,
-    env: { ARCMUX_API_KEY: "sk-env-key-999" },
+    env: { ARCMUX_API_KEY: "sk-env-legacy" },
   });
   await state.init();
 
   const result = await state.syncModels();
   assert.equal(result.ok, true, result.message);
   assert.equal(result.keyCreated, false);
-  assert.equal(result.totalModels, 3);
+  assert.equal(result.totalModels, 4);
+  assert.equal(result.added, 4);
+  assert.equal(result.updated, 0);
   assert.equal(result.removed, 0);
   assert.deepEqual(result.warnings, []);
   assert.equal(storage.map.get("apiKey"), undefined);
 
   const text = readFileSync(configPath, "utf8");
+  assert.ok(!text.includes("sk-env-legacy"));
   const parsed = parseJsonc(text);
-  assert.equal(parsed.providers.arcmux.settings.apiKey, "{env:ARCMUX_API_KEY}");
-  assert.deepEqual(parsed.providers.arcmux.env, ["ARCMUX_API_KEY"]);
-  assert.equal(parsed.providers["arcmux-chat"].settings.apiKey, "{env:ARCMUX_API_KEY}");
-  assert.equal(
-    parsed.providers["arcmux-anthropic"].headers.Authorization,
-    "Bearer {env:ARCMUX_API_KEY}",
-  );
-  assert.ok(!text.includes("sk-env-key-999"));
+  for (const providerId of MANAGED_PROVIDER_IDS) {
+    const provider = parsed.providers[providerId];
+    assert.equal(provider.settings.apiKey, "{env:ARCMUX_API_KEY}");
+    assert.equal(provider.env, undefined);
+    assert.equal(provider.headers, undefined);
+    assert.equal(provider.models, undefined);
+    assert.equal(provider.discovery.format, "openrouter");
+  }
+  assert.equal(parsed.providers.arcmux.discovery.path, "/v1/models/responses");
+  assert.equal(parsed.providers["arcmux-chat"].discovery.path, "/v1/models/chat");
+  assert.equal(parsed.providers["arcmux-anthropic"].discovery.path, "/v1/models/anthropic");
 });
 
-test("syncModels falls back from rejected saved/env keys to a newly created key with a warning", async (t) => {
+test("syncModels switches a missing ARCMUX_API_KEY template to ARCMUX_KEY and warns for custom templates", async (t) => {
+  const dir = makeConfigDir(t);
+  const configPath = join(dir, "opencode.jsonc");
+  writeFileSync(
+    configPath,
+    `{
+  "providers": {
+    "arcmux": {
+      "package": "@opencode/ai/providers/openai/responses",
+      "env": ["ARCMUX_API_KEY"],
+      "settings": { "baseURL": "https://api.arcmux.net/v1", "apiKey": "{env:ARCMUX_API_KEY}" },
+      "models": {}
+    }
+  }
+}
+`,
+  );
+  const fetch = makeFetch((call) => {
+    if (DISCOVERY_BY_PATH[call.path]) {
+      assert.equal(header(call, "authorization"), "Bearer sk-new-env-key");
+      return discoveryResponse(call.path);
+    }
+    return undefined;
+  });
+  const state = createState({
+    fetch,
+    configPath,
+    env: { ARCMUX_KEY: "sk-new-env-key" },
+  });
+  await state.init();
+
+  const result = await state.syncModels();
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.keyCreated, false);
+  assert.equal(result.totalModels, 4);
+  assert.equal(result.warnings.length, 1);
+  assert.match(
+    result.warnings[0],
+    /Шаблон API-ключа переключён с \{env:ARCMUX_API_KEY\} на \{env:ARCMUX_KEY\}/,
+  );
+  const parsed = parseJsonc(readFileSync(configPath, "utf8"));
+  for (const providerId of MANAGED_PROVIDER_IDS) {
+    assert.equal(parsed.providers[providerId].settings.apiKey, "{env:ARCMUX_KEY}");
+  }
+  assert.equal(parsed.providers.arcmux.env, undefined);
+
+  // A custom template is preserved; alias env keys are still used for discovery and a warning is shown.
+  const customPath = join(dir, "custom.jsonc");
+  writeFileSync(
+    customPath,
+    `{
+  "providers": {
+    "arcmux": {
+      "settings": { "apiKey": "{env:CUSTOM_KEY}" }
+    }
+  }
+}
+`,
+  );
+  const customFetch = makeFetch((call) => {
+    if (DISCOVERY_BY_PATH[call.path]) {
+      assert.equal(header(call, "authorization"), "Bearer sk-alias-key");
+      return discoveryResponse(call.path);
+    }
+    if (call.path === "/account/keys") throw new Error("should not create a key");
+    return undefined;
+  });
+  const customState = createState({
+    fetch: customFetch,
+    configPath: customPath,
+    env: { ARCMUX_KEY: "sk-alias-key" },
+  });
+  await customState.init();
+
+  const customResult = await customState.syncModels();
+  assert.equal(customResult.ok, true, customResult.message);
+  assert.equal(customResult.keyCreated, false);
+  assert.equal(customResult.warnings.length, 1);
+  assert.match(customResult.warnings[0], /\{env:CUSTOM_KEY\}.*CUSTOM_KEY.*не задана/);
+  const customParsed = parseJsonc(readFileSync(customPath, "utf8"));
+  assert.equal(customParsed.providers.arcmux.settings.apiKey, "{env:CUSTOM_KEY}");
+});
+
+test("syncModels chooses ARCMUX_API_KEY for a fresh config when only that variable is set", async (t) => {
+  const dir = makeConfigDir(t);
+  const configPath = join(dir, "opencode.jsonc");
+  writeFileSync(configPath, `{\n  // fresh config\n  "theme": "test"\n}\n`, { mode: 0o600 });
+  const fetch = makeFetch((call) => {
+    if (DISCOVERY_BY_PATH[call.path]) {
+      assert.equal(header(call, "authorization"), "Bearer sk-legacy-fresh");
+      return discoveryResponse(call.path);
+    }
+    return undefined;
+  });
+  const state = createState({
+    fetch,
+    configPath,
+    env: { ARCMUX_API_KEY: "sk-legacy-fresh" },
+  });
+  await state.init();
+
+  const result = await state.syncModels();
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.keyCreated, false);
+  assert.equal(result.totalModels, 4);
+  assert.equal(result.added, 0);
+  assert.equal(result.updated, 4);
+  assert.equal(result.removed, 0);
+
+  const text = readFileSync(configPath, "utf8");
+  assert.match(text, /\/\/ fresh config/);
+  const parsed = parseJsonc(text);
+  assert.equal(parsed.theme, "test");
+  for (const providerId of MANAGED_PROVIDER_IDS) {
+    assert.equal(parsed.providers[providerId].settings.apiKey, "{env:ARCMUX_API_KEY}");
+    assert.equal(parsed.providers[providerId].discovery.format, "openrouter");
+  }
+  assert.ok(!text.includes("sk-legacy-fresh"));
+});
+
+test("syncModels creates an API key with a session and writes literal auth for a fresh config", async (t) => {
+  const dir = makeConfigDir(t);
+  const configPath = join(dir, "opencode.jsonc");
+  writeFileSync(configPath, VALID_CONFIG, { mode: 0o600 });
+  const storage = createStorage({
+    session: { cookies: { sid: "session-cookie" }, savedAt: 1 },
+  });
+  const createdKeys = [];
+  const fetch = makeFetch((call) => {
+    if (call.path === "/account/balance") return jsonResponse({ available: "5.00" });
+    if (call.path === "/account/keys" && call.method === "POST") {
+      assert.match(header(call, "cookie") ?? "", /sid=session-cookie/);
+      createdKeys.push(call.body);
+      return jsonResponse({ key: "sk-created-key-123456", name: "opencode" });
+    }
+    if (DISCOVERY_BY_PATH[call.path]) {
+      assert.equal(call.method, "GET");
+      assert.equal(header(call, "authorization"), "Bearer sk-created-key-123456");
+      assert.equal(header(call, "cookie"), undefined);
+      return discoveryResponse(call.path);
+    }
+    return undefined;
+  });
+
+  const state = createState({ storage, fetch, configPath });
+  await state.init();
+
+  const result = await state.syncModels();
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.keyCreated, true);
+  assert.equal(result.configPath, configPath);
+  assert.equal(result.totalModels, 4);
+  assert.equal(result.added, 4);
+  assert.equal(result.updated, 0);
+  assert.equal(result.removed, 1);
+  assert.equal(result.skipped, 0);
+  assert.deepEqual(result.providers, [
+    { id: "arcmux", modelCount: 2 },
+    { id: "arcmux-chat", modelCount: 1 },
+    { id: "arcmux-anthropic", modelCount: 1 },
+  ]);
+  assert.ok(result.warnings.some((w) => w.includes("old-chat-model")));
+  assert.match(result.message, /Native discovery настроена/);
+  assert.deepEqual(createdKeys, [{ name: "opencode" }]);
+  assert.deepEqual(fetch.calls.map((call) => call.path), [
+    "/account/balance",
+    "/account/keys",
+    "/v1/models/responses",
+    "/v1/models/chat",
+    "/v1/models/anthropic",
+  ]);
+
+  // Key goes to storage and is masked in status/result outputs.
+  assert.equal(storage.map.get("apiKey").key, "sk-created-key-123456");
+  assert.equal(storage.map.get("apiKey").source, "created");
+  const masked = state.status().keyMasked;
+  assert.ok(masked && masked.includes("…"));
+  assert.ok(!masked.includes("sk-created-key-123456"));
+  assert.ok(!JSON.stringify(result).includes("sk-created-key-123456"));
+  assert.ok(!JSON.stringify(state.status()).includes("sk-created-key-123456"));
+  assert.ok(!JSON.stringify(storage.map.get("session")).includes("sk-created-key-123456"));
+
+  // Config keeps comments, unrelated providers, and other top-level fields.
+  const text = readFileSync(configPath, "utf8");
+  assert.match(text, /\/\/ keep this comment/);
+  assert.match(text, /"Keep Model"/);
+  const parsed = parseJsonc(text);
+  assert.equal(parsed.model, "arcmux-chat/old-chat-model");
+  assert.deepEqual(parsed.providers.other, parseJsonc(VALID_CONFIG).providers.other);
+  for (const providerId of MANAGED_PROVIDER_IDS) {
+    const provider = parsed.providers[providerId];
+    assert.equal(provider.settings.apiKey, "sk-created-key-123456");
+    assert.equal(provider.settings.baseURL, "https://api.arcmux.net/v1");
+    assert.equal(provider.env, undefined);
+    assert.equal(provider.headers, undefined);
+    assert.equal(provider.models, undefined);
+    assert.equal(provider.discovery.format, "openrouter");
+  }
+  assertDiscoveryProvider(parsed.providers.arcmux, {
+    name: "ARCMUX",
+    package: "@opencode/ai/providers/openai/responses",
+    apiKey: "sk-created-key-123456",
+    discoveryPath: "/v1/models/responses",
+  });
+  assertDiscoveryProvider(parsed.providers["arcmux-chat"], {
+    name: "ARCMUX (Chat Completions)",
+    package: "@opencode/ai/providers/openai-compatible",
+    apiKey: "sk-created-key-123456",
+    discoveryPath: "/v1/models/chat",
+  });
+  assertDiscoveryProvider(parsed.providers["arcmux-anthropic"], {
+    name: "ARCMUX (Anthropic)",
+    package: "@opencode/ai/providers/anthropic",
+    apiKey: "sk-created-key-123456",
+    discoveryPath: "/v1/models/anthropic",
+  });
+});
+
+test("syncModels reuses a saved API key without a session and keeps literal auth", async (t) => {
+  const dir = makeConfigDir(t);
+  const configPath = join(dir, "opencode.jsonc");
+  writeFileSync(configPath, VALID_CONFIG, { mode: 0o600 });
+  const storage = createStorage({
+    apiKey: { key: "sk-saved-ok-key", createdAt: 1, source: "created" },
+  });
+  const fetch = makeFetch((call) => {
+    if (DISCOVERY_BY_PATH[call.path]) {
+      assert.equal(call.method, "GET");
+      assert.equal(header(call, "authorization"), "Bearer sk-saved-ok-key");
+      assert.equal(header(call, "cookie"), undefined);
+      return discoveryResponse(call.path);
+    }
+    return undefined;
+  });
+  const state = createState({ storage, fetch, configPath });
+  await state.init();
+
+  const result = await state.syncModels();
+  assert.equal(result.ok, true, result.message);
+  assert.equal(result.keyCreated, false);
+  assert.equal(result.totalModels, 4);
+  assert.equal(result.added, 4);
+  assert.equal(result.removed, 1);
+  assert.equal(fetch.calls.length, 3);
+  assert.ok(!JSON.stringify(result).includes("sk-saved-ok-key"));
+  assert.equal(storage.map.get("apiKey").key, "sk-saved-ok-key");
+  assert.equal(storage.map.get("apiKey").source, "created");
+
+  const parsed = parseJsonc(readFileSync(configPath, "utf8"));
+  for (const providerId of MANAGED_PROVIDER_IDS) {
+    assert.equal(parsed.providers[providerId].settings.apiKey, "sk-saved-ok-key");
+    assert.equal(parsed.providers[providerId].discovery.format, "openrouter");
+  }
+  assert.equal(parsed.providers.other.name, "Other");
+});
+
+test("syncModels falls back from rejected saved and env keys to a newly created key with a warning", async (t) => {
   const dir = makeConfigDir(t);
   const configPath = join(dir, "opencode.jsonc");
   writeFileSync(
@@ -747,17 +1018,17 @@ test("syncModels falls back from rejected saved/env keys to a newly created key 
   });
   const createdKeys = [];
   const fetch = makeFetch((call) => {
-    if (call.path === "/account/balance") return jsonResponse({ available: "5.00" });
-    if (call.path === "/account/models") return jsonResponse(ACCOUNT_MODELS);
-    if (call.path === "/v1/models") {
+    if (DISCOVERY_BY_PATH[call.path]) {
       const auth = header(call, "authorization");
+      assert.equal(header(call, "cookie"), undefined);
       if (auth === "Bearer sk-old-saved-key" || auth === "Bearer sk-env-key") {
         return jsonResponse({ error: "invalid api key" }, { status: 401 });
       }
-      if (auth === "Bearer sk-new-fallback-key") return jsonResponse(ALLOWED_MODELS);
+      if (auth === "Bearer sk-new-fallback-key") return discoveryResponse(call.path);
       return jsonResponse({ error: "bad key" }, { status: 401 });
     }
     if (call.path === "/account/keys" && call.method === "POST") {
+      assert.match(header(call, "cookie") ?? "", /sid=session-cookie/);
       createdKeys.push(call.body);
       return jsonResponse({ key: "sk-new-fallback-key" });
     }
@@ -774,10 +1045,21 @@ test("syncModels falls back from rejected saved/env keys to a newly created key 
   const result = await state.syncModels();
   assert.equal(result.ok, true, result.message);
   assert.equal(result.keyCreated, true);
+  assert.equal(result.totalModels, 4);
+  assert.equal(result.added, 4);
+  assert.equal(result.updated, 0);
   assert.deepEqual(createdKeys, [{ name: "opencode" }]);
   assert.deepEqual(
-    fetch.calls.filter((c) => c.path === "/v1/models").map((c) => header(c, "authorization")),
-    ["Bearer sk-old-saved-key", "Bearer sk-env-key", "Bearer sk-new-fallback-key"],
+    fetch.calls
+      .filter((call) => call.path.startsWith("/v1/models"))
+      .map((call) => [call.path, header(call, "authorization")]),
+    [
+      ["/v1/models/responses", "Bearer sk-old-saved-key"],
+      ["/v1/models/responses", "Bearer sk-env-key"],
+      ["/v1/models/responses", "Bearer sk-new-fallback-key"],
+      ["/v1/models/chat", "Bearer sk-new-fallback-key"],
+      ["/v1/models/anthropic", "Bearer sk-new-fallback-key"],
+    ],
   );
   assert.equal(storage.map.get("apiKey").key, "sk-new-fallback-key");
   assert.ok(
@@ -785,13 +1067,15 @@ test("syncModels falls back from rejected saved/env keys to a newly created key 
       w.includes("конфигурация использует {env:ARCMUX_API_KEY}: убедитесь, что переменная ARCMUX_API_KEY"),
     ),
   );
+  assert.ok(!JSON.stringify(result).includes("sk-new-fallback-key"));
   const text = readFileSync(configPath, "utf8");
   assert.ok(!text.includes("sk-new-fallback-key"));
   const parsed = parseJsonc(text);
   assert.equal(parsed.providers["arcmux-chat"].settings.apiKey, "{env:ARCMUX_API_KEY}");
+  assert.equal(parsed.providers.arcmux.env, undefined);
 });
 
-test("syncModels rejects empty account model lists and API key creation failures without touching config", async (t) => {
+test("syncModels rejects empty discovery catalogs and non-auth discovery failures without touching config", async (t) => {
   const dir = makeConfigDir(t);
   const configPath = join(dir, "opencode.jsonc");
   writeFileSync(configPath, VALID_CONFIG);
@@ -800,67 +1084,111 @@ test("syncModels rejects empty account model lists and API key creation failures
   });
   let mode = "empty";
   const fetch = makeFetch((call) => {
-    if (call.path === "/account/balance") return jsonResponse({ available: "5.00" });
-    if (call.path === "/account/models") return jsonResponse(mode === "empty" ? [] : ACCOUNT_MODELS);
-    if (call.path === "/v1/models") return jsonResponse({ error: "unauthorized" }, { status: 401 });
-    if (call.path === "/account/keys") return jsonResponse({ error: "key quota exceeded" }, { status: 500 });
+    if (DISCOVERY_BY_PATH[call.path]) {
+      if (mode === "fail") return jsonResponse({ error: "upstream down" }, { status: 500 });
+      return jsonResponse({ data: [] });
+    }
+    if (call.path === "/account/keys" && call.method === "POST") {
+      return jsonResponse({ key: "sk-created-empty-123456" });
+    }
     return undefined;
   });
-  const state = createState({ storage, fetch, configPath });
+  let state = createState({ storage, fetch, configPath });
   await state.init();
 
   let result = await state.syncModels();
   assert.equal(result.ok, false);
   assert.match(result.message, /не вернул ни одной модели/);
+  assert.equal(result.keyCreated, true);
+  assert.equal(result.totalModels, 0);
   assert.equal(readFileSync(configPath, "utf8"), VALID_CONFIG);
+  // The created key is kept so the next attempt can reuse it.
+  assert.equal(storage.map.get("apiKey").key, "sk-created-empty-123456");
 
-  mode = "models";
-  result = await state.syncModels();
+  const storage2 = createStorage({
+    session: { cookies: { sid: "session-cookie" }, savedAt: 1 },
+  });
+  const fetch2 = makeFetch((call) => {
+    if (DISCOVERY_BY_PATH[call.path]) throw new Error("discovery should not run before key creation");
+    if (call.path === "/account/keys" && call.method === "POST") {
+      return jsonResponse({ error: "key quota exceeded" }, { status: 500 });
+    }
+    return undefined;
+  });
+  const state2 = createState({ storage: storage2, fetch: fetch2, configPath });
+  await state2.init();
+  result = await state2.syncModels();
   assert.equal(result.ok, false);
   assert.match(result.message, /Не удалось создать API-ключ Arcmux: .*HTTP 500.*key quota exceeded/);
   assert.equal(result.keyCreated, false);
   assert.equal(readFileSync(configPath, "utf8"), VALID_CONFIG);
-  assert.equal(storage.map.get("apiKey"), undefined);
+  assert.equal(storage2.map.get("apiKey"), undefined);
+
+  mode = "fail";
+  const storage3 = createStorage();
+  const state3 = createState({
+    storage: storage3,
+    fetch,
+    configPath,
+    env: { ARCMUX_KEY: "sk-env-key-999" },
+  });
+  await state3.init();
+  result = await state3.syncModels();
+  assert.equal(result.ok, false);
+  assert.match(result.message, /Не удалось получить список моделей discovery Arcmux: .*HTTP 500.*upstream down/);
+  assert.equal(result.keyCreated, false);
+  assert.equal(readFileSync(configPath, "utf8"), VALID_CONFIG);
+  assert.equal(storage3.map.get("apiKey"), undefined);
 });
 
-test("syncModels fails when account models return 401 and marks session expired; invalid config is rejected early", async (t) => {
+test("syncModels marks the session expired when key creation returns 401 and rejects legacy config early", async (t) => {
   const dir = makeConfigDir(t);
   const configPath = join(dir, "opencode.jsonc");
   writeFileSync(configPath, VALID_CONFIG);
   const storage = createStorage({
     session: { cookies: { sid: "session-cookie" }, savedAt: 1 },
   });
-  let modelsAuth = false;
   const fetch = makeFetch((call) => {
-    if (call.path === "/account/balance") {
-      if (modelsAuth) return jsonResponse({ error: "unauthorized" }, { status: 401 });
-      return jsonResponse({ available: "5.00" });
-    }
-    if (call.path === "/account/models") {
-      if (modelsAuth) return jsonResponse({ error: "unauthorized" }, { status: 401 });
-      return jsonResponse(ACCOUNT_MODELS);
+    if (call.path === "/account/keys" && call.method === "POST") {
+      return jsonResponse({ error: "unauthorized" }, { status: 401 });
     }
     return undefined;
   });
   const state = createState({ storage, fetch, configPath });
   await state.init();
-  modelsAuth = true;
   const result = await state.syncModels();
   assert.equal(result.ok, false);
+  assert.equal(result.keyCreated, false);
   assert.equal(result.message, EXPIRED_MESSAGE);
   assert.equal(state.status().authRequired, true);
   assert.equal(readFileSync(configPath, "utf8"), VALID_CONFIG);
 
-  // Legacy v1 config is rejected before any network login check.
+  // Legacy v1 config is rejected before any network request.
   const legacyPath = join(dir, "legacy.jsonc");
   const legacy = '{ "provider": { "arcmux": { "models": {} } } }';
   writeFileSync(legacyPath, legacy);
-  const legacyState = createState({ fetch, configPath: legacyPath });
+  const noNetwork = makeFetch(() => {
+    throw new Error("no network expected for invalid config");
+  });
+  const legacyState = createState({ fetch: noNetwork, configPath: legacyPath });
   await legacyState.init();
   const legacyResult = await legacyState.syncModels();
   assert.equal(legacyResult.ok, false);
   assert.match(legacyResult.message, /legacy|v1|providers/i);
   assert.equal(readFileSync(legacyPath, "utf8"), legacy);
+  assert.equal(noNetwork.calls.length, 0);
+
+  // Syntax errors are also rejected before network access and leave the file untouched.
+  const brokenPath = join(dir, "broken.jsonc");
+  const broken = '{ "providers": { invalid } }';
+  writeFileSync(brokenPath, broken);
+  const brokenState = createState({ fetch: noNetwork, configPath: brokenPath });
+  await brokenState.init();
+  const brokenResult = await brokenState.syncModels();
+  assert.equal(brokenResult.ok, false);
+  assert.match(brokenResult.message, /Не удалось разобрать конфигурацию OpenCode/);
+  assert.equal(readFileSync(brokenPath, "utf8"), broken);
+  assert.equal(noNetwork.calls.length, 0);
 });
 
 test("logout clears session and balance but keeps API key and settings; discord toggle persists", async () => {

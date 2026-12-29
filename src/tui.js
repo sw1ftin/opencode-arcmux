@@ -112,10 +112,10 @@ function formatStatusDetails(snapshot) {
 
 function formatSyncDetails(result) {
   const lines = [
-    result.message || "Синхронизация завершена.",
+    result.message || "Native discovery настроена.",
     "",
-    `Всего моделей: ${result.totalModels}`,
-    `Добавлено: ${result.added}, обновлено: ${result.updated}, удалено: ${result.removed}, пропущено: ${result.skipped}`,
+    `Моделей в каталоге Arcmux: ${result.totalModels}`,
+    `Статистика: добавлено ${result.added}, обновлено ${result.updated}, удалено ${result.removed}, пропущено ${result.skipped}`,
   ];
   if (Array.isArray(result.providers) && result.providers.length > 0) {
     lines.push("", "Провайдеры:");
@@ -498,7 +498,7 @@ export const plugin = Plugin.define({
             return;
           }
           const summary =
-            `Модели синхронизированы: ${result.totalModels} ` +
+            `Native discovery настроена: ${result.totalModels} моделей в каталоге ` +
             `(добавлено ${result.added}, обновлено ${result.updated}, удалено ${result.removed}` +
             `${result.skipped ? `, пропущено ${result.skipped}` : ""}).`;
           toast("success", "Синхронизация моделей Arcmux", summary, TOAST_SHORT_MS);

@@ -3,12 +3,17 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promises as fs } from "node:fs";
 import { applyEdits, modify, parse } from "jsonc-parser";
-import { MANAGED_PROVIDER_IDS } from "./generator.js";
-
-const ENV_TEMPLATE = "{env:ARCMUX_API_KEY}";
+import { ENV_KEY_ALIASES, MANAGED_PROVIDER_IDS } from "./generator.js";
 
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function findEnvTemplate(value) {
+  if (typeof value !== "string") return null;
+  const match = /\{env:([A-Za-z_][A-Za-z0-9_]*)\}/.exec(value);
+  if (!match) return null;
+  return { template: match[0], name: match[1] };
 }
 
 function deepEqual(a, b) {
@@ -115,22 +120,31 @@ export function parseConfigText(text, filePath = "") {
   return config;
 }
 
-export function configUsesEnvApiKey(config) {
-  if (!isRecord(config) || !isRecord(config.providers)) return false;
+export function detectEnvApiKeyTemplate(config) {
+  if (!isRecord(config) || !isRecord(config.providers)) return null;
   for (const providerId of MANAGED_PROVIDER_IDS) {
     const provider = config.providers[providerId];
     if (!isRecord(provider)) continue;
     if (isRecord(provider.settings) && typeof provider.settings.apiKey === "string") {
-      if (provider.settings.apiKey.includes(ENV_TEMPLATE)) return true;
+      const found = findEnvTemplate(provider.settings.apiKey);
+      if (found) return found;
     }
     if (isRecord(provider.headers) && typeof provider.headers.Authorization === "string") {
-      if (provider.headers.Authorization.includes(ENV_TEMPLATE)) return true;
+      const found = findEnvTemplate(provider.headers.Authorization);
+      if (found) return found;
     }
-    if (Array.isArray(provider.env) && provider.env.includes("ARCMUX_API_KEY")) {
-      if (!isRecord(provider.settings) || typeof provider.settings.apiKey !== "string") return true;
+    if (Array.isArray(provider.env) && ENV_KEY_ALIASES.some((name) => provider.env.includes(name))) {
+      if (!isRecord(provider.settings) || typeof provider.settings.apiKey !== "string") {
+        const name = ENV_KEY_ALIASES.find((candidate) => provider.env.includes(candidate));
+        return { template: `{env:${name}}`, name };
+      }
     }
   }
-  return false;
+  return null;
+}
+
+export function configUsesEnvApiKey(config) {
+  return detectEnvApiKeyTemplate(config) !== null;
 }
 
 export function detectFormatting(text) {
