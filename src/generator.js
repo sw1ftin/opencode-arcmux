@@ -289,12 +289,10 @@ function buildModelForProvider(raw, providerId) {
   };
 
   if (thinking) {
-    const variants = efforts
-      .filter((id) => id !== effort)
-      .map((id) => ({
-        id,
-        settings: kind === "anthropic" ? { effort: id } : { reasoningEffort: id },
-      }));
+    const variants = efforts.map((id) => ({
+      id,
+      settings: kind === "anthropic" ? { effort: id } : { reasoningEffort: id },
+    }));
 
     if (kind === "anthropic") {
       model.settings = { thinking: { type: "adaptive" }, effort };

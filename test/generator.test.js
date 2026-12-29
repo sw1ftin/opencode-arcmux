@@ -179,6 +179,7 @@ test("buildManagedProviders builds v2 models for all three providers", () => {
   assert.deepEqual(chatModel.settings, { reasoningEffort: "high" });
   assert.deepEqual(chatModel.variants, [
     { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "high", settings: { reasoningEffort: "high" } },
     { id: "max", settings: { reasoningEffort: "max" } },
   ]);
   assert.deepEqual(chatModel.cost, {
@@ -232,27 +233,34 @@ test("presets, API efforts, and provider-specific settings are applied correctly
   assert.deepEqual(muse.settings, { reasoningEffort: "high" });
   assert.deepEqual(
     muse.variants.map((variant) => variant.id),
-    ["minimal", "low", "medium", "xhigh"],
+    ["minimal", "low", "medium", "high", "xhigh"],
   );
 
   const generic = built.providers["arcmux-chat"].models["generic-chat-model"];
   assert.deepEqual(generic.settings, { reasoningEffort: "high" });
   assert.deepEqual(
     generic.variants.map((variant) => variant.id),
-    GENERIC_CHAT_PRESET.efforts.filter((id) => id !== "high"),
+    GENERIC_CHAT_PRESET.efforts,
   );
 
   const deepseek = built.providers["arcmux-chat"].models["deepseek-v4.1-flash"];
   assert.equal(deepseek.limit.output, 12345);
   // Preferred "high" is missing from API efforts, so the first API effort becomes default.
   assert.deepEqual(deepseek.settings, { reasoningEffort: "low" });
-  assert.deepEqual(deepseek.variants, [{ id: "max", settings: { reasoningEffort: "max" } }]);
+  assert.deepEqual(deepseek.variants, [
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "max", settings: { reasoningEffort: "max" } },
+  ]);
 
   const claude = built.providers["arcmux-anthropic"].models["claude-sonnet-5-5-kiro"];
   assert.deepEqual(claude.settings, { thinking: { type: "adaptive" }, effort: "high" });
   assert.equal(claude.compatibility, undefined);
   assert.deepEqual(claude.variants[0], { id: "low", settings: { effort: "low" } });
-  assert.equal(claude.variants.length, 5);
+  assert.deepEqual(claude.variants.find((variant) => variant.id === "high"), {
+    id: "high",
+    settings: { effort: "high" },
+  });
+  assert.equal(claude.variants.length, 6);
 
   const gpt = built.providers.arcmux.models["gpt-6.2-astra"];
   assert.deepEqual(gpt.settings, { reasoningEffort: "high" });
@@ -324,7 +332,10 @@ test("summary entries from /v1/models can enrich sparse account models", () => {
   );
   const model = built.providers.arcmux.models["gpt-6.2-astra"];
   assert.deepEqual(model.settings, { reasoningEffort: "high" });
-  assert.deepEqual(model.variants, [{ id: "low", settings: { reasoningEffort: "low" } }]);
+  assert.deepEqual(model.variants, [
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "high", settings: { reasoningEffort: "high" } },
+  ]);
   assert.equal(model.limit.output, 4096);
   assert.equal(model.limit.context, 8000);
   assert.equal(model.cost.input, 1);
