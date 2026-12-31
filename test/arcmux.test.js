@@ -329,6 +329,48 @@ test("listDiscoveryModels validates paths, keys and response shape", async () =>
   });
 });
 
+test("listImageModels fetches the public image catalog without auth", async () => {
+  const payloads = [
+    { models: [{ id: "gpt-image-2" }, { id: "gpt-image-2.6" }] },
+    { data: [{ id: "gpt-image-2.5" }] },
+    [{ id: "raw-image" }],
+    { models: [] },
+  ];
+  for (const payload of payloads) {
+    const { fetch, calls } = createFetch(() => jsonResponse({ body: payload }));
+    const client = createArcmuxClient({ fetch, cookies: { session: "s" } });
+    const expected = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload.models)
+        ? payload.models
+        : payload.data;
+    const list = await client.listImageModels();
+    assert.deepEqual(list, expected);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://api.arcmux.net/models/images");
+    assert.equal(calls[0].method, "GET");
+    assert.equal(calls[0].headers.Authorization, undefined);
+    assert.equal(calls[0].headers.Cookie, undefined);
+    assert.equal(calls[0].headers.Accept, "application/json");
+  }
+
+  const { fetch: invalid } = createFetch(() => jsonResponse({ body: { items: [] } }));
+  await assert.rejects(createArcmuxClient({ fetch: invalid }).listImageModels(), (error) => {
+    assert.equal(error.kind, "parse");
+    assert.match(error.message, /image-моделей/);
+    return true;
+  });
+
+  const { fetch: down } = createFetch(() =>
+    jsonResponse({ status: 503, body: { error: "catalog down" } }),
+  );
+  await assert.rejects(createArcmuxClient({ fetch: down }).listImageModels(), (error) => {
+    assert.equal(error.kind, "http");
+    assert.match(error.message, /HTTP 503.*catalog down/);
+    return true;
+  });
+});
+
 test("createApiKey creates the key and sanitizes failures", async () => {
   const { fetch, calls } = createFetch(() =>
     jsonResponse({ body: { key: "sk-created-key", name: "opencode", prefix: "sk-c" } }),

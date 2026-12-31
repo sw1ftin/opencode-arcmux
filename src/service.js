@@ -20,6 +20,7 @@ import {
   buildManagedProviders,
   ENV_KEY_ALIASES,
   MANAGED_PROVIDER_IDS,
+  PROVIDER_IDS,
   PROVIDER_SPECS,
 } from "./generator.js";
 
@@ -369,9 +370,11 @@ export class ServerState {
   async _discoverModels(apiKey) {
     const discovered = {};
     for (const providerId of MANAGED_PROVIDER_IDS) {
-      const path = PROVIDER_SPECS[providerId].discoveryPath;
-      discovered[providerId] = await this.client.listDiscoveryModels(path, apiKey);
+      const spec = PROVIDER_SPECS[providerId];
+      if (!spec.discoveryPath) continue;
+      discovered[providerId] = await this.client.listDiscoveryModels(spec.discoveryPath, apiKey);
     }
+    discovered[PROVIDER_IDS.images] = await this.client.listImageModels();
     return discovered;
   }
 
@@ -560,9 +563,10 @@ export class ServerState {
     warnings.push(...built.warnings);
     const stats = built.stats;
 
-    if (stats.totalModels === 0) {
+    const textModelCount = stats.totalModels - (built.modelCounts[PROVIDER_IDS.images] ?? 0);
+    if (stats.totalModels === 0 || textModelCount === 0) {
       return syncFailure(
-        "Arcmux не вернул ни одной модели для native discovery. Синхронизация отменена, конфигурация не изменена.",
+        "Arcmux не вернул ни одной текстовой модели для native discovery. Синхронизация отменена, конфигурация не изменена.",
         { keyCreated, skipped: stats.skipped, warnings },
       );
     }
@@ -593,7 +597,7 @@ export class ServerState {
       modelCount: built.modelCounts[id] ?? 0,
     }));
     const message =
-      `Native discovery настроена: в каталоге Arcmux моделей: ${stats.totalModels} ` +
+      `Модели ArcMux настроены: в каталоге Arcmux моделей: ${stats.totalModels} ` +
       `(добавлено ${stats.added}, обновлено ${stats.updated}, удалено ${stats.removed}` +
       `${stats.skipped ? `, пропущено ${stats.skipped}` : ""}). ` +
       "OpenCode загрузит модели автоматически.";

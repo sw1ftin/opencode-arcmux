@@ -66,6 +66,22 @@ function sampleProviders() {
       headers: { Authorization: "Bearer {env:ARCMUX_API_KEY}" },
       models: {},
     },
+    "arcmux-images": {
+      name: "ARCMUX (Images)",
+      package: "@opencode/ai/providers/openai-compatible",
+      settings: {
+        baseURL: "https://api.arcmux.net/v1",
+        apiKey: "{env:ARCMUX_API_KEY}",
+      },
+      models: {
+        "gpt-image-2": {
+          type: "image",
+          name: "GPT Image 2",
+          package: "@opencode/ai/providers/openai-compatible/images",
+          capabilities: { input: ["text", "image"], output: ["image"] },
+        },
+      },
+    },
   };
 }
 
@@ -212,6 +228,7 @@ test("updateConfigText preserves comments, formatting and unrelated providers", 
   assert.deepEqual(parsed.providers.arcmux, providers.arcmux);
   assert.deepEqual(parsed.providers["arcmux-chat"], providers["arcmux-chat"]);
   assert.deepEqual(parsed.providers["arcmux-anthropic"], providers["arcmux-anthropic"]);
+  assert.deepEqual(parsed.providers["arcmux-images"], providers["arcmux-images"]);
   assert.equal(parsed.providers.arcmux.models.stale, undefined);
   assert.equal(parsed.model, "arcmux-chat/old");
   assert.deepEqual(parsed.plugins, ["billion-context"]);

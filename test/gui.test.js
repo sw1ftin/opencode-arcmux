@@ -375,7 +375,7 @@ test("Desktop GUI model sync, Telegram login and logout commands work", async ()
     assert.equal(h.dialogCalls[0].kind, "confirm");
     assert.match(h.dialogCalls[0].opts.title, /Синхронизировать модели/);
     assert.equal(h.count("syncModels"), 1);
-    assert.ok(h.toasts.some((t) => t.kind === "success" && t.title === "Native discovery ArcMux настроена"));
+    assert.ok(h.toasts.some((t) => t.kind === "success" && t.title === "Модели ArcMux настроены"));
 
     await h.command("arcmux.login").spec.run();
     await flush();

@@ -306,6 +306,19 @@ export function createArcmuxClient(options = {}) {
     return list;
   }
 
+  async function listImageModels() {
+    const { data } = await request("GET", "/models/images");
+    const list = Array.isArray(data)
+      ? data
+      : isRecord(data) && Array.isArray(data.models)
+        ? data.models
+        : isRecord(data) && Array.isArray(data.data)
+          ? data.data
+          : null;
+    if (!list) throw new ArcmuxError("parse", "Arcmux вернул некорректный список image-моделей.");
+    return list;
+  }
+
   async function createApiKey(name = "opencode") {
     const { data } = await request("POST", "/account/keys", {
       body: { name: typeof name === "string" && name.trim() ? name.trim() : "opencode" },
@@ -337,6 +350,7 @@ export function createArcmuxClient(options = {}) {
     loginPoll,
     getBalance,
     listDiscoveryModels,
+    listImageModels,
     createApiKey,
   };
 }

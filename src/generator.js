@@ -12,6 +12,7 @@ export const PROVIDER_IDS = Object.freeze({
   responses: "arcmux",
   chat: "arcmux-chat",
   anthropic: "arcmux-anthropic",
+  images: "arcmux-images",
 });
 
 export const PROVIDER_SPECS = Object.freeze({
@@ -33,12 +34,21 @@ export const PROVIDER_SPECS = Object.freeze({
     package: "@opencode/ai/providers/anthropic",
     discoveryPath: "/v1/models/anthropic",
   }),
+  [PROVIDER_IDS.images]: Object.freeze({
+    id: PROVIDER_IDS.images,
+    name: "ARCMUX (Images)",
+    package: "@opencode/ai/providers/openai-compatible",
+    discoveryPath: null,
+    catalogPath: "/models/images",
+    modelPackage: "@opencode/ai/providers/openai-compatible/images",
+  }),
 });
 
 export const MANAGED_PROVIDER_IDS = Object.freeze([
   PROVIDER_IDS.responses,
   PROVIDER_IDS.chat,
   PROVIDER_IDS.anthropic,
+  PROVIDER_IDS.images,
 ]);
 
 const ENV_TEMPLATE_PATTERN = /^\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/;
@@ -55,6 +65,7 @@ export function envTemplateName(template) {
 
 function normalizeDiscoveredList(raw) {
   const ids = [];
+  const names = new Map();
   const seen = new Set();
   let skipped = 0;
   for (const item of Array.isArray(raw) ? raw : []) {
@@ -70,8 +81,29 @@ function normalizeDiscoveredList(raw) {
     }
     seen.add(id);
     ids.push(id);
+    const name = isRecord(item) && typeof item.name === "string" ? item.name.trim() : "";
+    if (name) names.set(id, name);
   }
-  return { ids, skipped };
+  return { ids, names, skipped };
+}
+
+function imageModelName(id, names) {
+  const explicit = names.get(id);
+  if (explicit) return explicit;
+  const match = /^gpt-image-(.+)$/i.exec(id);
+  return match ? `GPT Image ${match[1]}` : id;
+}
+
+function buildImageModel(id, names, packageName) {
+  return {
+    type: "image",
+    name: imageModelName(id, names),
+    package: packageName,
+    capabilities: {
+      input: ["text", "image"],
+      output: ["image"],
+    },
+  };
 }
 
 function discoveredFor(discovered, providerId) {
@@ -97,6 +129,7 @@ export function buildManagedProviders(options = {}) {
   const modelCounts = {};
   const discoveredIds = {};
   const newIds = new Set();
+  const newImageIds = new Set();
   const warnings = [];
   let skipped = 0;
   let totalModels = 0;
@@ -106,7 +139,7 @@ export function buildManagedProviders(options = {}) {
     const existing = existingProviders[providerId];
     const existingName =
       isRecord(existing) && typeof existing.name === "string" ? existing.name.trim() : "";
-    const { ids, skipped: invalid } = normalizeDiscoveredList(
+    const { ids, names, skipped: invalid } = normalizeDiscoveredList(
       discoveredFor(options.discovered, providerId),
     );
     skipped += invalid;
@@ -115,18 +148,27 @@ export function buildManagedProviders(options = {}) {
     discoveredIds[providerId] = new Set(ids);
     for (const id of ids) newIds.add(id);
 
-    providers[providerId] = {
+    const provider = {
       name: existingName || spec.name,
       package: spec.package,
       settings: {
         baseURL: PROVIDER_BASE_URL,
         apiKey: authMode === "literal" ? apiKey : envTemplate,
       },
-      discovery: {
+    };
+    if (spec.discoveryPath) {
+      provider.discovery = {
         format: DISCOVERY_FORMAT,
         path: spec.discoveryPath,
-      },
-    };
+      };
+    } else {
+      provider.models = {};
+      for (const id of ids) {
+        provider.models[id] = buildImageModel(id, names, spec.modelPackage);
+        newImageIds.add(id);
+      }
+    }
+    providers[providerId] = provider;
   }
 
   const oldIds = new Set();
@@ -143,12 +185,14 @@ export function buildManagedProviders(options = {}) {
   let updated = 0;
   let removed = 0;
   if (hasStaticModels) {
-    for (const id of newIds) {
-      if (oldIds.has(id)) updated += 1;
-      else added += 1;
-    }
+    // Only image models are persisted statically now. Text discovery models are
+    // not stored in config, so they should not count as newly added on every sync.
     for (const id of oldIds) {
-      if (!newIds.has(id)) removed += 1;
+      if (newIds.has(id)) updated += 1;
+      else removed += 1;
+    }
+    for (const id of newImageIds) {
+      if (!oldIds.has(id)) added += 1;
     }
   } else {
     updated = totalModels;

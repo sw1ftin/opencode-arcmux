@@ -56,7 +56,10 @@ function makeFetch(handler) {
       body: init.body ? JSON.parse(init.body) : undefined,
     };
     calls.push(call);
-    const response = await handler(call);
+    let response = await handler(call);
+    if (response === undefined && call.path === "/models/images") {
+      response = imageCatalogResponse();
+    }
     if (response === undefined) {
       throw new Error(`unexpected request in test: ${call.method} ${call.path}`);
     }
@@ -113,6 +116,12 @@ const DISCOVERY_BY_PATH = {
   "/v1/models/chat": ["chat-a"],
   "/v1/models/anthropic": ["claude-a"],
 };
+
+const IMAGE_MODELS = ["gpt-image-2", "gpt-image-2.5", "gpt-image-2.6"];
+
+function imageCatalogResponse(ids = IMAGE_MODELS) {
+  return jsonResponse({ models: ids.map((id) => ({ id })) });
+}
 
 function discoveryResponse(path) {
   return jsonResponse({ data: (DISCOVERY_BY_PATH[path] ?? []).map((id) => ({ id })) });
@@ -622,8 +631,8 @@ test("syncModels uses ARCMUX_KEY for discovery without a session and writes nati
   assert.equal(result.ok, true, result.message);
   assert.equal(result.keyCreated, false);
   assert.equal(result.configPath, configPath);
-  assert.equal(result.totalModels, 4);
-  assert.equal(result.added, 4);
+  assert.equal(result.totalModels, 7);
+  assert.equal(result.added, 3);
   assert.equal(result.updated, 0);
   assert.equal(result.removed, 1);
   assert.equal(result.skipped, 0);
@@ -631,18 +640,23 @@ test("syncModels uses ARCMUX_KEY for discovery without a session and writes nati
     { id: "arcmux", modelCount: 2 },
     { id: "arcmux-chat", modelCount: 1 },
     { id: "arcmux-anthropic", modelCount: 1 },
+    { id: "arcmux-images", modelCount: 3 },
   ]);
   assert.equal(result.warnings.length, 1);
   assert.ok(result.warnings.some((w) => w.includes("old-chat-model")));
   assert.match(
     result.message,
-    /Native discovery настроена: в каталоге Arcmux моделей: 4 \(добавлено 4, обновлено 0, удалено 1\)\. OpenCode загрузит модели автоматически\./,
+    /Модели ArcMux настроены: в каталоге Arcmux моделей: 7 \(добавлено 3, обновлено 0, удалено 1\)\. OpenCode загрузит модели автоматически\./,
   );
-  assert.equal(fetch.calls.length, 3);
+  assert.equal(fetch.calls.length, 4);
   assert.deepEqual(
     fetch.calls.map((call) => call.path).sort(),
-    ["/v1/models/anthropic", "/v1/models/chat", "/v1/models/responses"],
+    ["/models/images", "/v1/models/anthropic", "/v1/models/chat", "/v1/models/responses"],
   );
+  const imageCall = fetch.calls.find((call) => call.path === "/models/images");
+  assert.equal(imageCall.method, "GET");
+  assert.equal(header(imageCall, "authorization"), undefined);
+  assert.equal(header(imageCall, "cookie"), undefined);
 
   // No API key is created or stored when env auth works.
   assert.equal(state.status().keyMasked, null);
@@ -716,8 +730,8 @@ test("syncModels keeps an existing ARCMUX_API_KEY template and does not create a
   const result = await state.syncModels();
   assert.equal(result.ok, true, result.message);
   assert.equal(result.keyCreated, false);
-  assert.equal(result.totalModels, 4);
-  assert.equal(result.added, 4);
+  assert.equal(result.totalModels, 7);
+  assert.equal(result.added, 3);
   assert.equal(result.updated, 0);
   assert.equal(result.removed, 0);
   assert.deepEqual(result.warnings, []);
@@ -731,8 +745,13 @@ test("syncModels keeps an existing ARCMUX_API_KEY template and does not create a
     assert.equal(provider.settings.apiKey, "{env:ARCMUX_API_KEY}");
     assert.equal(provider.env, undefined);
     assert.equal(provider.headers, undefined);
-    assert.equal(provider.models, undefined);
-    assert.equal(provider.discovery.format, "openrouter");
+    if (providerId === "arcmux-images") {
+      assert.equal(provider.discovery, undefined);
+      assert.deepEqual(Object.keys(provider.models), IMAGE_MODELS);
+    } else {
+      assert.equal(provider.models, undefined);
+      assert.equal(provider.discovery.format, "openrouter");
+    }
   }
   assert.equal(parsed.providers.arcmux.discovery.path, "/v1/models/responses");
   assert.equal(parsed.providers["arcmux-chat"].discovery.path, "/v1/models/chat");
@@ -773,7 +792,7 @@ test("syncModels switches a missing ARCMUX_API_KEY template to ARCMUX_KEY and wa
   const result = await state.syncModels();
   assert.equal(result.ok, true, result.message);
   assert.equal(result.keyCreated, false);
-  assert.equal(result.totalModels, 4);
+  assert.equal(result.totalModels, 7);
   assert.equal(result.warnings.length, 1);
   assert.match(
     result.warnings[0],
@@ -843,9 +862,9 @@ test("syncModels chooses ARCMUX_API_KEY for a fresh config when only that variab
   const result = await state.syncModels();
   assert.equal(result.ok, true, result.message);
   assert.equal(result.keyCreated, false);
-  assert.equal(result.totalModels, 4);
+  assert.equal(result.totalModels, 7);
   assert.equal(result.added, 0);
-  assert.equal(result.updated, 4);
+  assert.equal(result.updated, 7);
   assert.equal(result.removed, 0);
 
   const text = readFileSync(configPath, "utf8");
@@ -853,8 +872,14 @@ test("syncModels chooses ARCMUX_API_KEY for a fresh config when only that variab
   const parsed = parseJsonc(text);
   assert.equal(parsed.theme, "test");
   for (const providerId of MANAGED_PROVIDER_IDS) {
-    assert.equal(parsed.providers[providerId].settings.apiKey, "{env:ARCMUX_API_KEY}");
-    assert.equal(parsed.providers[providerId].discovery.format, "openrouter");
+    const provider = parsed.providers[providerId];
+    assert.equal(provider.settings.apiKey, "{env:ARCMUX_API_KEY}");
+    if (providerId === "arcmux-images") {
+      assert.deepEqual(Object.keys(provider.models), IMAGE_MODELS);
+      assert.equal(provider.discovery, undefined);
+    } else {
+      assert.equal(provider.discovery.format, "openrouter");
+    }
   }
   assert.ok(!text.includes("sk-legacy-fresh"));
 });
@@ -890,8 +915,8 @@ test("syncModels creates an API key with a session and writes literal auth for a
   assert.equal(result.ok, true, result.message);
   assert.equal(result.keyCreated, true);
   assert.equal(result.configPath, configPath);
-  assert.equal(result.totalModels, 4);
-  assert.equal(result.added, 4);
+  assert.equal(result.totalModels, 7);
+  assert.equal(result.added, 3);
   assert.equal(result.updated, 0);
   assert.equal(result.removed, 1);
   assert.equal(result.skipped, 0);
@@ -899,9 +924,10 @@ test("syncModels creates an API key with a session and writes literal auth for a
     { id: "arcmux", modelCount: 2 },
     { id: "arcmux-chat", modelCount: 1 },
     { id: "arcmux-anthropic", modelCount: 1 },
+    { id: "arcmux-images", modelCount: 3 },
   ]);
   assert.ok(result.warnings.some((w) => w.includes("old-chat-model")));
-  assert.match(result.message, /Native discovery настроена/);
+  assert.match(result.message, /Модели ArcMux настроены/);
   assert.deepEqual(createdKeys, [{ name: "opencode" }]);
   assert.deepEqual(fetch.calls.map((call) => call.path), [
     "/account/balance",
@@ -909,6 +935,7 @@ test("syncModels creates an API key with a session and writes literal auth for a
     "/v1/models/responses",
     "/v1/models/chat",
     "/v1/models/anthropic",
+    "/models/images",
   ]);
 
   // Key goes to storage and is masked in status/result outputs.
@@ -934,8 +961,13 @@ test("syncModels creates an API key with a session and writes literal auth for a
     assert.equal(provider.settings.baseURL, "https://api.arcmux.net/v1");
     assert.equal(provider.env, undefined);
     assert.equal(provider.headers, undefined);
-    assert.equal(provider.models, undefined);
-    assert.equal(provider.discovery.format, "openrouter");
+    if (providerId === "arcmux-images") {
+      assert.equal(provider.discovery, undefined);
+      assert.deepEqual(Object.keys(provider.models), IMAGE_MODELS);
+    } else {
+      assert.equal(provider.models, undefined);
+      assert.equal(provider.discovery.format, "openrouter");
+    }
   }
   assertDiscoveryProvider(parsed.providers.arcmux, {
     name: "ARCMUX",
@@ -979,18 +1011,24 @@ test("syncModels reuses a saved API key without a session and keeps literal auth
   const result = await state.syncModels();
   assert.equal(result.ok, true, result.message);
   assert.equal(result.keyCreated, false);
-  assert.equal(result.totalModels, 4);
-  assert.equal(result.added, 4);
+  assert.equal(result.totalModels, 7);
+  assert.equal(result.added, 3);
   assert.equal(result.removed, 1);
-  assert.equal(fetch.calls.length, 3);
+  assert.equal(fetch.calls.length, 4);
   assert.ok(!JSON.stringify(result).includes("sk-saved-ok-key"));
   assert.equal(storage.map.get("apiKey").key, "sk-saved-ok-key");
   assert.equal(storage.map.get("apiKey").source, "created");
 
   const parsed = parseJsonc(readFileSync(configPath, "utf8"));
   for (const providerId of MANAGED_PROVIDER_IDS) {
-    assert.equal(parsed.providers[providerId].settings.apiKey, "sk-saved-ok-key");
-    assert.equal(parsed.providers[providerId].discovery.format, "openrouter");
+    const provider = parsed.providers[providerId];
+    assert.equal(provider.settings.apiKey, "sk-saved-ok-key");
+    if (providerId === "arcmux-images") {
+      assert.deepEqual(Object.keys(provider.models), IMAGE_MODELS);
+      assert.equal(provider.discovery, undefined);
+    } else {
+      assert.equal(provider.discovery.format, "openrouter");
+    }
   }
   assert.equal(parsed.providers.other.name, "Other");
 });
@@ -1045,8 +1083,8 @@ test("syncModels falls back from rejected saved and env keys to a newly created 
   const result = await state.syncModels();
   assert.equal(result.ok, true, result.message);
   assert.equal(result.keyCreated, true);
-  assert.equal(result.totalModels, 4);
-  assert.equal(result.added, 4);
+  assert.equal(result.totalModels, 7);
+  assert.equal(result.added, 3);
   assert.equal(result.updated, 0);
   assert.deepEqual(createdKeys, [{ name: "opencode" }]);
   assert.deepEqual(
@@ -1083,7 +1121,9 @@ test("syncModels rejects empty discovery catalogs and non-auth discovery failure
     session: { cookies: { sid: "session-cookie" }, savedAt: 1 },
   });
   let mode = "empty";
+  let imageIds = [];
   const fetch = makeFetch((call) => {
+    if (call.path === "/models/images") return imageCatalogResponse(imageIds);
     if (DISCOVERY_BY_PATH[call.path]) {
       if (mode === "fail") return jsonResponse({ error: "upstream down" }, { status: 500 });
       return jsonResponse({ data: [] });
@@ -1098,12 +1138,20 @@ test("syncModels rejects empty discovery catalogs and non-auth discovery failure
 
   let result = await state.syncModels();
   assert.equal(result.ok, false);
-  assert.match(result.message, /не вернул ни одной модели/);
+  assert.match(result.message, /не вернул ни одной текстовой модели/);
   assert.equal(result.keyCreated, true);
   assert.equal(result.totalModels, 0);
   assert.equal(readFileSync(configPath, "utf8"), VALID_CONFIG);
   // The created key is kept so the next attempt can reuse it.
   assert.equal(storage.map.get("apiKey").key, "sk-created-empty-123456");
+
+  // Images alone must not replace the text providers with empty catalogs.
+  imageIds = IMAGE_MODELS;
+  result = await state.syncModels();
+  assert.equal(result.ok, false);
+  assert.match(result.message, /не вернул ни одной текстовой модели/);
+  assert.equal(readFileSync(configPath, "utf8"), VALID_CONFIG);
+  imageIds = [];
 
   const storage2 = createStorage({
     session: { cookies: { sid: "session-cookie" }, savedAt: 1 },

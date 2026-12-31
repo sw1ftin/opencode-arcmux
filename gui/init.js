@@ -555,7 +555,7 @@ async function syncModels() {
     const description = warnings.length
       ? details + ". Предупреждения: " + warnings.slice(0, 3).join("; ") + (warnings.length > 3 ? "…" : "")
       : details + ". Конфиг: " + (result && result.configPath ? result.configPath : "opencode.json(c)");
-    toastSuccess("Native discovery ArcMux настроена", description);
+    toastSuccess("Модели ArcMux настроены", description);
   } catch (err) {
     toastError("Не удалось синхронизировать модели", errText(err));
   } finally {
@@ -815,10 +815,10 @@ function renderSettings(view) {
       {
         id: "arcmux-models",
         title: "Модели Arcmux",
-        description: "Ручная настройка native discovery для провайдеров ArcMux в opencode.json(c) по каталогу с сайта. OpenCode сам загружает модели и цены; автоматической синхронизации нет.",
+        description: "Ручная настройка native discovery текстовых провайдеров ArcMux и image-моделей (arcmux-images) в opencode.json(c) по каталогу с сайта. OpenCode сам загружает модели и цены; автоматической синхронизации нет.",
       },
       currentNode(view, () => void syncModels(), {
-        text: state.syncing ? "Синхронизация…" : "Настроить discovery",
+        text: state.syncing ? "Синхронизация…" : "Настроить модели",
         icon: "download",
         variant: "outline",
         size: "small",
@@ -935,9 +935,9 @@ module.exports = plugin.defineWindow((ctx) => {
       });
       rows.push({
         id: "arcmux-sync",
-        label: state.syncing ? "Настройка discovery…" : "Настроить native discovery",
+        label: state.syncing ? "Настройка моделей…" : "Настроить native discovery и image-модели",
         icon: "download",
-        detail: "Ручное обновление провайдеров ArcMux в opencode.json(c)",
+        detail: "Ручное обновление провайдеров и image-моделей ArcMux в opencode.json(c)",
         run: () => void syncModels(),
       });
       rows.push({
@@ -1047,7 +1047,7 @@ module.exports = plugin.defineWindow((ctx) => {
       { id: "arcmux-account", title: "Аккаунт Arcmux", description: "Вход и выход через Telegram", keywords: "arcmux login вход telegram аккаунт" },
       { id: "arcmux-interval", title: "Интервал обновления баланса", description: "Частота автоматического обновления", keywords: "arcmux interval интервал refresh обновление" },
       { id: "arcmux-home-visibility", title: "Показывать баланс в интерфейсе", description: "Строка баланса в Desktop и TUI", keywords: "arcmux home visible баланс строка" },
-      { id: "arcmux-models", title: "Модели Arcmux", description: "Native discovery провайдеров ArcMux", keywords: "arcmux models модели sync синхронизация discovery" },
+      { id: "arcmux-models", title: "Модели Arcmux", description: "Native discovery провайдеров и image-моделей ArcMux", keywords: "arcmux models модели sync синхронизация discovery image images" },
       { id: "arcmux-discord", title: "Discord Rich Presence", description: "Активность OpenCode в Discord", keywords: "arcmux discord presence" },
     ],
     render: (view, props) => {

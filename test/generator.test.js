@@ -14,11 +14,23 @@ import {
   envTemplateName,
 } from "../src/generator.js";
 
+const IMAGE_MODELS = ["gpt-image-2", "gpt-image-2.5", "gpt-image-2.6"];
+
 const DISCOVERED = {
   arcmux: ["gpt-6.3-astra", { id: "gpt-6.2-astra" }],
   "arcmux-chat": ["deepseek-v4.1-flash", { id: "glm-5.3" }],
   "arcmux-anthropic": [{ id: "claude-opus-5-5-kiro" }],
+  "arcmux-images": ["gpt-image-2", { id: "gpt-image-2.5", name: "Custom Image Name" }, "gpt-image-2.6"],
 };
+
+function imageModel(name) {
+  return {
+    type: "image",
+    name,
+    package: "@opencode/ai/providers/openai-compatible/images",
+    capabilities: { input: ["text", "image"], output: ["image"] },
+  };
+}
 
 test("env template helpers and constants match the Arcmux native discovery guide", () => {
   assert.equal(API_KEY_ENV_NAME, "ARCMUX_KEY");
@@ -28,14 +40,26 @@ test("env template helpers and constants match the Arcmux native discovery guide
   assert.equal(LEGACY_ENV_API_KEY_TEMPLATE, "{env:ARCMUX_API_KEY}");
   assert.equal(DISCOVERY_FORMAT, "openrouter");
   assert.equal(PROVIDER_BASE_URL, "https://api.arcmux.net/v1");
-  assert.deepEqual(Array.from(MANAGED_PROVIDER_IDS), ["arcmux", "arcmux-chat", "arcmux-anthropic"]);
+  assert.deepEqual(Array.from(MANAGED_PROVIDER_IDS), [
+    "arcmux",
+    "arcmux-chat",
+    "arcmux-anthropic",
+    "arcmux-images",
+  ]);
   assert.equal(PROVIDER_SPECS.arcmux.discoveryPath, "/v1/models/responses");
   assert.equal(PROVIDER_SPECS["arcmux-chat"].discoveryPath, "/v1/models/chat");
   assert.equal(PROVIDER_SPECS["arcmux-anthropic"].discoveryPath, "/v1/models/anthropic");
+  assert.equal(PROVIDER_SPECS["arcmux-images"].discoveryPath, null);
+  assert.equal(PROVIDER_SPECS["arcmux-images"].catalogPath, "/models/images");
+  assert.equal(
+    PROVIDER_SPECS["arcmux-images"].modelPackage,
+    "@opencode/ai/providers/openai-compatible/images",
+  );
   assert.deepEqual(Array.from(MANAGED_PROVIDER_IDS, (id) => PROVIDER_SPECS[id].package), [
     "@opencode/ai/providers/openai/responses",
     "@opencode/ai/providers/openai-compatible",
     "@opencode/ai/providers/anthropic",
+    "@opencode/ai/providers/openai-compatible",
   ]);
 
   assert.equal(envTemplateName("{env:ARCMUX_KEY}"), "ARCMUX_KEY");
@@ -62,6 +86,10 @@ test("buildManagedProviders writes native discovery providers in env mode", () =
     "arcmux-anthropic": {
       name: "Custom Anthropic",
     },
+    "arcmux-images": {
+      name: "My Images",
+      models: { "gpt-image-2.5": {} },
+    },
     other: { name: "Other", models: { untouched: {} } },
   };
   const built = buildManagedProviders({
@@ -73,16 +101,23 @@ test("buildManagedProviders writes native discovery providers in env mode", () =
       arcmux: ["gpt-6.3-astra", { id: "gpt-6.2-astra" }, "", "gpt-6.3-astra"],
       "arcmux-chat": DISCOVERED["arcmux-chat"],
       "arcmux-anthropic": DISCOVERED["arcmux-anthropic"],
+      "arcmux-images": DISCOVERED["arcmux-images"],
     },
   });
 
-  assert.deepEqual(Object.keys(built.providers), ["arcmux", "arcmux-chat", "arcmux-anthropic"]);
+  assert.deepEqual(Object.keys(built.providers), [
+    "arcmux",
+    "arcmux-chat",
+    "arcmux-anthropic",
+    "arcmux-images",
+  ]);
   assert.deepEqual(built.modelCounts, {
     arcmux: 2,
     "arcmux-chat": 2,
     "arcmux-anthropic": 1,
+    "arcmux-images": 3,
   });
-  assert.deepEqual(built.stats, { totalModels: 5, added: 3, updated: 2, removed: 1, skipped: 2 });
+  assert.deepEqual(built.stats, { totalModels: 8, added: 2, updated: 3, removed: 1, skipped: 2 });
   assert.deepEqual(built.warnings, []);
 
   assert.deepEqual(built.providers.arcmux, {
@@ -113,10 +148,29 @@ test("buildManagedProviders writes native discovery providers in env mode", () =
     discovery: { format: "openrouter", path: "/v1/models/anthropic" },
   });
 
-  for (const provider of Object.values(built.providers)) {
-    assert.equal(provider.models, undefined);
+  assert.deepEqual(built.providers["arcmux-images"], {
+    name: "My Images",
+    package: "@opencode/ai/providers/openai-compatible",
+    settings: {
+      baseURL: "https://api.arcmux.net/v1",
+      apiKey: "{env:ARCMUX_API_KEY}",
+    },
+    models: {
+      "gpt-image-2": imageModel("GPT Image 2"),
+      "gpt-image-2.5": imageModel("Custom Image Name"),
+      "gpt-image-2.6": imageModel("GPT Image 2.6"),
+    },
+  });
+
+  for (const providerId of MANAGED_PROVIDER_IDS) {
+    const provider = built.providers[providerId];
     assert.equal(provider.env, undefined);
     assert.equal(provider.headers, undefined);
+    if (providerId === "arcmux-images") {
+      assert.equal(provider.discovery, undefined);
+    } else {
+      assert.equal(provider.models, undefined);
+    }
   }
   // The caller's existing providers are not mutated.
   assert.deepEqual(Object.keys(existing.arcmux.models), ["old-model", "gpt-6.3-astra"]);
@@ -131,13 +185,18 @@ test("buildManagedProviders supports literal auth and counts an initial catalog 
       arcmux: ["gpt-6.3-astra", { id: "gpt-6.2-astra" }],
       "arcmux-chat": ["deepseek-v4.1-flash", "glm-5.3"],
       "arcmux-anthropic": ["claude-opus-5-5-kiro"],
+      "arcmux-images": ["gpt-image-2", { id: "gpt-image-2.6" }],
     },
   });
-  assert.deepEqual(built.stats, { totalModels: 5, added: 0, updated: 5, removed: 0, skipped: 0 });
+  assert.deepEqual(built.stats, { totalModels: 7, added: 0, updated: 7, removed: 0, skipped: 0 });
   for (const provider of Object.values(built.providers)) {
     assert.equal(provider.settings.apiKey, "sk-literal-secret");
     assert.equal(provider.settings.baseURL, "https://api.arcmux.net/v1");
   }
+  assert.deepEqual(Object.keys(built.providers["arcmux-images"].models), [
+    "gpt-image-2",
+    "gpt-image-2.6",
+  ]);
 });
 
 test("buildManagedProviders accepts sparse discovery lists without failing", () => {
@@ -154,6 +213,7 @@ test("buildManagedProviders accepts sparse discovery lists without failing", () 
     arcmux: 0,
     "arcmux-chat": 0,
     "arcmux-anthropic": 1,
+    "arcmux-images": 0,
   });
   assert.deepEqual(built.stats, { totalModels: 1, added: 0, updated: 1, removed: 0, skipped: 4 });
 
@@ -162,11 +222,16 @@ test("buildManagedProviders accepts sparse discovery lists without failing", () 
   assert.equal(empty.stats.updated, 0);
   assert.equal(empty.stats.skipped, 0);
   for (const providerId of MANAGED_PROVIDER_IDS) {
-    assert.equal(empty.providers[providerId].models, undefined);
-    assert.deepEqual(empty.providers[providerId].discovery, {
-      format: "openrouter",
-      path: PROVIDER_SPECS[providerId].discoveryPath,
-    });
+    if (providerId === "arcmux-images") {
+      assert.deepEqual(empty.providers[providerId].models, {});
+      assert.equal(empty.providers[providerId].discovery, undefined);
+    } else {
+      assert.equal(empty.providers[providerId].models, undefined);
+      assert.deepEqual(empty.providers[providerId].discovery, {
+        format: "openrouter",
+        path: PROVIDER_SPECS[providerId].discoveryPath,
+      });
+    }
   }
 });
 
@@ -230,6 +295,7 @@ test("buildManagedProviders accepts discovered maps and ignores unknown provider
     ["arcmux", ["gpt-6.3-astra"]],
     ["arcmux-chat", [{ id: "deepseek-v4.1-flash" }]],
     ["arcmux-anthropic", ["claude-opus-5-5-kiro"]],
+    ["arcmux-images", [{ id: "gpt-image-2" }, { id: "gpt-image-2.6" }]],
     ["unknown", ["ignored"]],
   ]);
   const built = buildManagedProviders({
@@ -241,6 +307,52 @@ test("buildManagedProviders accepts discovered maps and ignores unknown provider
     arcmux: 1,
     "arcmux-chat": 1,
     "arcmux-anthropic": 1,
+    "arcmux-images": 2,
   });
-  assert.equal(built.stats.totalModels, 3);
+  assert.equal(built.stats.totalModels, 5);
+});
+
+test("buildManagedProviders counts repeat syncs against persisted image models", () => {
+  const first = buildManagedProviders({
+    authMode: "env",
+    envTemplate: ENV_API_KEY_TEMPLATE,
+    discovered: DISCOVERED,
+  });
+  assert.deepEqual(first.stats, { totalModels: 8, added: 0, updated: 8, removed: 0, skipped: 0 });
+
+  const second = buildManagedProviders({
+    authMode: "env",
+    envTemplate: ENV_API_KEY_TEMPLATE,
+    existing: first.providers,
+    discovered: DISCOVERED,
+  });
+  assert.deepEqual(second.stats, { totalModels: 8, added: 0, updated: 3, removed: 0, skipped: 0 });
+
+  const changed = buildManagedProviders({
+    authMode: "env",
+    envTemplate: ENV_API_KEY_TEMPLATE,
+    existing: first.providers,
+    discovered: { ...DISCOVERED, "arcmux-images": ["gpt-image-2", { id: "gpt-image-3" }] },
+  });
+  assert.deepEqual(changed.stats, { totalModels: 7, added: 1, updated: 1, removed: 2, skipped: 0 });
+});
+
+test("buildManagedProviders normalizes sparse image catalogs and fallback names", () => {
+  const built = buildManagedProviders({
+    authMode: "env",
+    envTemplate: ENV_API_KEY_TEMPLATE,
+    discovered: {
+      "arcmux-images": [null, 42, { id: "  " }, { id: "gpt-image-3" }, { id: "gpt-image-3" }],
+    },
+  });
+  assert.deepEqual(built.modelCounts["arcmux-images"], 1);
+  assert.equal(built.stats.skipped, 4);
+  assert.equal(built.providers["arcmux-images"].models["gpt-image-3"].name, "GPT Image 3");
+
+  const custom = buildManagedProviders({
+    authMode: "env",
+    envTemplate: ENV_API_KEY_TEMPLATE,
+    discovered: { "arcmux-images": [{ id: "custom-image", name: "  Nice Image  " }] },
+  });
+  assert.equal(custom.providers["arcmux-images"].models["custom-image"].name, "Nice Image");
 });
